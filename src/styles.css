@@ -1,0 +1,189 @@
+/* Gemini Deep Research to Markdown - Injected UI Styles */
+
+[data-gemini-md-exporter="toolbar-group"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  margin-right: 4px;
+  padding: 2px;
+  border-radius: 9999px;
+  font-family: 'Google Sans', Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 1;
+  vertical-align: middle;
+  box-sizing: border-box;
+  border: 1px solid rgba(60, 64, 67, 0.2);
+  background: rgba(255, 255, 255, 0.92);
+  color: #1f1f1f;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+[data-gemini-md-exporter="toolbar-group"].gdr-md-dark {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(40, 42, 46, 0.92);
+  color: #e3e3e3;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.gdr-md-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 9999px;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.gdr-md-btn:hover {
+  background: rgba(26, 115, 232, 0.12);
+  color: #1a73e8;
+}
+
+.gdr-md-dark .gdr-md-btn:hover {
+  background: rgba(138, 180, 248, 0.16);
+  color: #8ab4f8;
+}
+
+.gdr-md-copy-btn {
+  padding: 0 8px;
+}
+
+.gdr-md-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.gdr-md-btn.gdr-md-success {
+  color: #137333;
+}
+
+.gdr-md-dark .gdr-md-btn.gdr-md-success {
+  color: #81c995;
+}
+
+/* Native-style Menu Item inside Gemini's "Share & export" menu */
+[data-gemini-md-exporter="menu-item"].gdr-md-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: 'Google Sans', Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color 120ms ease;
+}
+
+[data-gemini-md-exporter="menu-item"].gdr-md-menu-item:hover {
+  background: rgba(60, 64, 67, 0.08);
+}
+
+[data-gemini-md-exporter="menu-item"].gdr-md-menu-item.gdr-md-dark:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+[data-gemini-md-exporter="menu-item"].gdr-md-menu-item svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+/* Smart Fallback Floating Pill */
+[data-gemini-md-exporter="floating-pill"] {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 2147483640;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 9999px;
+  font-family: 'Google Sans', Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  background: #ffffff;
+  color: #1f1f1f;
+  border: 1px solid rgba(60, 64, 67, 0.2);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.16);
+}
+
+[data-gemini-md-exporter="floating-pill"].gdr-md-dark {
+  background: #282a2e;
+  color: #e3e3e3;
+  border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.48);
+}
+
+[data-gemini-md-exporter="floating-pill"] .gdr-md-primary-pill {
+  background: #1a73e8;
+  color: #ffffff;
+  padding: 0 12px;
+  height: 30px;
+}
+
+[data-gemini-md-exporter="floating-pill"] .gdr-md-primary-pill:hover {
+  background: #1558b0;
+  color: #ffffff;
+}
+
+[data-gemini-md-exporter="floating-pill"] .gdr-md-close-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+  opacity: 0.7;
+}
+
+[data-gemini-md-exporter="floating-pill"] .gdr-md-close-btn:hover {
+  opacity: 1;
+}
+
+/* Bottom-right Toast */
+[data-gemini-md-exporter="toast"] {
+  position: fixed;
+  right: 20px;
+  bottom: 68px;
+  z-index: 2147483646;
+  max-width: 340px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  font-family: 'Google Sans', Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+  background: #202124;
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+[data-gemini-md-exporter="toast"].gdr-md-toast-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+[data-gemini-md-exporter="toast"].gdr-md-toast-error {
+  background: #b3261e;
+  color: #ffffff;
+}

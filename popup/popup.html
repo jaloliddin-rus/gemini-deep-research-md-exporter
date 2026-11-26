@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Gemini Deep Research to Markdown</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main class="popup-shell">
+    <header class="popup-header">
+      <img src="../icons/icon32.png" alt="" width="24" height="24" class="header-icon">
+      <div class="header-titles">
+        <h1>Gemini Deep Research &rarr; MD</h1>
+        <span class="subtitle">Direct Markdown exporter</span>
+      </div>
+    </header>
+
+    <section id="statusCard" class="status-card">
+      <div class="status-top">
+        <span id="statusBadge" class="badge badge-neutral">Scanning...</span>
+        <span id="statsSummary" class="stats-summary"></span>
+      </div>
+      <div id="reportTitle" class="report-title">Checking active Gemini tab...</div>
+      <div id="statusMessage" class="status-message hidden"></div>
+
+      <div id="targetRow" class="target-row hidden">
+        <label for="candidateSelect">Target</label>
+        <select id="candidateSelect"></select>
+      </div>
+    </section>
+
+    <section class="actions-row">
+      <button id="downloadBtn" type="button" class="btn btn-primary" disabled>Download .md</button>
+      <button id="copyBtn" type="button" class="btn btn-secondary" disabled>Copy</button>
+      <button id="previewToggleBtn" type="button" class="btn btn-ghost" disabled>Preview</button>
+    </section>
+
+    <div id="actionFeedback" class="feedback hidden" role="status"></div>
+
+    <section id="previewPane" class="preview-pane hidden">
+      <div class="preview-header">
+        <span id="previewFilename" class="preview-filename"></span>
+      </div>
+      <pre id="previewContent" class="preview-content"></pre>
+    </section>
+
+    <section class="options-card">
+      <h2>Export Options</h2>
+
+      <label class="select-field">
+        <span>Citation format</span>
+        <select id="citationStyle">
+          <option value="inline">Inline links ([\[1\]](url))</option>
+          <option value="footnotes">Footnotes ([^1])</option>
+          <option value="plain">Plain ([1])</option>
+          <option value="strip">Strip citations</option>
+        </select>
+      </label>
+
+      <label class="select-field">
+        <span>Images &amp; charts</span>
+        <select id="imageMode">
+          <option value="embed">Embed images (base64)</option>
+          <option value="url">Image links (URLs only)</option>
+        </select>
+      </label>
+
+      <label class="checkbox-field">
+        <input id="includeSources" type="checkbox">
+        <span>Include Sources section</span>
+      </label>
+
+      <label class="checkbox-field">
+        <input id="includeFrontmatter" type="checkbox">
+        <span>Include YAML frontmatter</span>
+      </label>
+
+      <label class="checkbox-field">
+        <input id="saveAs" type="checkbox">
+        <span>Ask where to save (Save As)</span>
+      </label>
+      <div class="field-hint">Tip: Use the in-page Export .md button in Vivaldi to always force the native Save As dialog.</div>
+
+      <label class="checkbox-field">
+        <input id="showInPageButton" type="checkbox">
+        <span>Show in-page Export button</span>
+      </label>
+    </section>
+  </main>
+
+  <script src="../src/shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

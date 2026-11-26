@@ -1,0 +1,81 @@
+# Gemini Deep Research to Markdown
+
+Export Google Gemini Deep Research reports directly from `https://gemini.google.com/` to clean Markdown (`.md`) without routing through Google Docs.
+
+Works in **Vivaldi**, **Google Chrome**, and other Chromium-based browsers (Manifest V3).
+
+---
+
+## Features
+
+- **Direct Deep Research extraction** from Gemini's immersive report panel (`deep-research-immersive-panel`), Canvas panels, inline responses, or selected text.
+- **Preserves rich formatting & visuals**: headings, nested lists, task checkboxes, blockquotes, GFM pipe tables (stripping *Export to Sheets* footers), fenced code blocks with language tags (stripping *Copy* buttons), LaTeX math (`$...$` / `$$...$$`), and **images, figures, charts, and diagrams** (`<img>`, `<canvas>`, `<svg>`, `<web-preview>` chart iframes via direct in-iframe Canvas/SVG/DOM extraction with automatic screenshot fallback, and Shadow DOM media).
+- **Self-contained Base64 images**: embeds report visuals using clean reference-style `[image1]: <data:image/...;base64,...>` definitions (matching Google Docs Markdown export), or optionally links to external image URLs.
+- **Asks where to save by default**: the in-page **Export .md** button opens the native Save As picker directly (even when Vivaldi is set to auto-save extension downloads), and popup/shortcut exports pass `saveAs: true`.
+- **Smart citation & used-only sources**:
+  - Resolves inline `<source-footnote>` citations cleanly inside sentences without splitting paragraphs
+  - Extracts only **Sources used in the report** (excluding unused background browsing links) with clean titles
+  - **Inline links**: `[\[1\]](url)` (wikilink-safe — won't collide with Obsidian `[[wikilink]]` syntax)
+  - **Footnotes**: `[^1]` with `[^1]: [Title](url)` definitions at the bottom
+  - **Plain**: `[1]`
+  - **Strip**: removes inline citation markers cleanly
+  - Automatically unwraps Google `/url?q=...` redirect links and avoids duplicating existing *Works cited* / *Sources* sections.
+- **Multiple convenient triggers**:
+  1. **Toolbar pill**: `Export .md` + copy button directly inside the Deep Research / Canvas panel toolbar.
+  2. **Share & export menu**: adds **Export to Markdown (.md)** directly under *Export to Docs*.
+  3. **Extension popup**: live preview, report switcher, word/heading/table/source stats, and persistent export options.
+  4. **Keyboard shortcut**: `Alt+Shift+M` (`Option+Shift+M` on macOS).
+
+---
+
+## Installation (Unpacked)
+
+### Chrome, Vivaldi, Edge, Brave (Unpacked)
+
+1. Clone this repository or click **Code → Download ZIP** and extract it:
+   ```bash
+   git clone https://github.com/<your-username>/gemini-deep-research-md-exporter.git
+   ```
+2. Open `vivaldi://extensions` or `chrome://extensions` in your address bar.
+3. Enable **Developer mode** (top-right corner).
+4. Click **Load unpacked** and select the cloned/extracted `gemini-deep-research-md-exporter` folder.
+
+> If you already had a `gemini.google.com` tab open before installing, either refresh it once or click the extension icon — the popup automatically injects the extractor into open Gemini tabs.
+
+---
+
+## Export Options
+
+- **Citation format**: `Inline links`, `Footnotes`, `Plain`, or `Strip citations`.
+- **Images & charts**: `Embed images (base64)` (default, portable single-file `.md`) or `Image links (URLs only)`.
+- **Include Sources section**: Appends a clean numbered `## Sources` list when sources exist and aren't already present in the report body.
+- **Include YAML frontmatter**: Prepends `title`, `source`, `exported_at`, `generator`, and `sources_count` YAML metadata.
+- **Ask where to save (Save As)**: Enabled by default — opens a Save As dialog instead of saving silently to Downloads.
+- **Show in-page Export button**: Toggles the injected toolbar / menu / floating export controls inside Gemini.
+
+---
+
+## Running Tests
+
+Requires Node.js (zero external npm dependencies):
+
+```bash
+node --test tests/run-tests.mjs
+```
+
+---
+
+## Privacy & Permissions
+
+This extension runs **100% locally in your browser** — there are no analytics, tracking, or third-party servers.
+
+- `activeTab` & `https://gemini.google.com/*`: read the open Gemini Deep Research DOM and inject the export controls.
+- `scripting` & `<all_urls>`: extract visuals embedded inside Gemini's cross-origin preview frames (`*.scf.usercontent.goog`), fetch external report images cleanly without CORS blockers, and allow `captureVisibleTab` fallback when an interactive chart cannot be serialized directly.
+- `downloads`: save exported `.md` files with Save As support.
+- `storage`: persist your citation, image, and export preferences locally.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
