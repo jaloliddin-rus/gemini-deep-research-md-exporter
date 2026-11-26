@@ -1,8 +1,21 @@
-# Gemini Deep Research to Markdown
+# Deep Research to Markdown for Gemini
 
 Export Google Gemini Deep Research reports directly from `https://gemini.google.com/` to clean Markdown (`.md`) without routing through Google Docs.
 
 Works in **Vivaldi**, **Google Chrome**, and other Chromium-based browsers (Manifest V3).
+
+---
+
+## Screenshots
+
+### 1. Direct export right inside Gemini's Deep Research toolbar
+![In-page Export to Markdown toolbar and confirmation toast](docs/screenshots/in-page-export.png)
+
+### 2. Extension popup (Light & Dark themes with live Markdown preview)
+![Extension popup in light and dark modes](docs/screenshots/extension-popup.png)
+
+### 3. Self-contained Markdown output (embedded chart images, inline links & used sources)
+![Raw Markdown alongside rendered preview](docs/screenshots/markdown-output.png)
 
 ---
 
@@ -34,7 +47,7 @@ Works in **Vivaldi**, **Google Chrome**, and other Chromium-based browsers (Mani
 
 1. Clone this repository or click **Code → Download ZIP** and extract it:
    ```bash
-   git clone https://github.com/<your-username>/gemini-deep-research-md-exporter.git
+   git clone https://github.com/jaloliddin-rus/gemini-deep-research-md-exporter.git
    ```
 2. Open `vivaldi://extensions` or `chrome://extensions` in your address bar.
 3. Enable **Developer mode** (top-right corner).
