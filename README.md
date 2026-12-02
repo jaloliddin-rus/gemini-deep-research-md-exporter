@@ -2,7 +2,9 @@
 
 Export Google Gemini Deep Research reports directly from `https://gemini.google.com/` to clean Markdown (`.md`) without routing through Google Docs.
 
-Works in **Vivaldi**, **Google Chrome**, and other Chromium-based browsers (Manifest V3).
+Works in **Vivaldi**, **Google Chrome**, **Edge**, **Brave**, and other Chromium-based browsers (Manifest V3).
+
+**[Install from the Chrome Web Store →](https://chromewebstore.google.com/detail/deep-research-to-markdown/keolnhalgajfgaoacdfooadfckgcklpl)**
 
 ---
 
@@ -41,9 +43,16 @@ Works in **Vivaldi**, **Google Chrome**, and other Chromium-based browsers (Mani
 
 ---
 
-## Installation (Unpacked)
+## Installation
 
-### Chrome, Vivaldi, Edge, Brave (Unpacked)
+### Chrome Web Store (Recommended)
+
+Install directly in **Google Chrome**, **Vivaldi**, **Microsoft Edge**, **Brave**, or any Chromium-based browser:
+
+1. Open [Deep Research to Markdown for Gemini on the Chrome Web Store](https://chromewebstore.google.com/detail/deep-research-to-markdown/keolnhalgajfgaoacdfooadfckgcklpl).
+2. Click **Add to Chrome** (or **Add to Vivaldi / Edge / Brave**).
+
+### Manual Installation (Unpacked)
 
 1. Clone this repository or click **Code → Download ZIP** and extract it:
    ```bash
@@ -80,12 +89,14 @@ node --test tests/run-tests.mjs
 
 ## Privacy & Permissions
 
-This extension runs **100% locally in your browser** — there are no analytics, tracking, or third-party servers.
+This extension runs **100% locally in your browser** — there are no analytics, tracking, third-party servers, or external dependencies. See [PRIVACY.md](PRIVACY.md) for the full privacy policy.
 
 - `activeTab` & `https://gemini.google.com/*`: read the open Gemini Deep Research DOM and inject the export controls.
 - `scripting` & `<all_urls>`: extract visuals embedded inside Gemini's cross-origin preview frames (`*.scf.usercontent.goog`), fetch external report images cleanly without CORS blockers, and allow `captureVisibleTab` fallback when an interactive chart cannot be serialized directly.
 - `downloads`: save exported `.md` files with Save As support.
 - `storage`: persist your citation, image, and export preferences locally.
+
+**Security hardening:** The background service worker validates extension sender identity and `https://gemini.google.com/` origin/frame privileges on every message, blocks private/local-network SSRF targets (including redirect destinations), restricts Google credentialed image fetches to Google image/Gemini hosts, verifies image magic bytes/MIME types before embedding, and sanitizes exported filenames.
 
 ---
 
