@@ -782,7 +782,12 @@
     var origHtml = btn.innerHTML;
     var origTitle = btn.title;
     btn.classList.add('gdr-md-success');
-    btn.innerHTML = CHECK_ICON_SVG + (labelText ? '<span>' + labelText + '</span>' : '');
+    btn.innerHTML = CHECK_ICON_SVG;
+    if (labelText) {
+      var labelSpan = document.createElement('span');
+      labelSpan.textContent = String(labelText);
+      btn.appendChild(labelSpan);
+    }
     setTimeout(function () {
       btn.classList.remove('gdr-md-success');
       btn.innerHTML = origHtml;
@@ -1143,6 +1148,7 @@
       label: c.label,
       confidence: c.confidence,
       title: c.title,
+      displayTitle: c.displayTitle || c.title,
       wordCount: c.wordCount,
       sourceCount: c.sourceCount
     };
@@ -1166,8 +1172,11 @@
   }
 
   if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
-    chrome.runtime.onMessage.addListener(function (msg, _sender, sendResponse) {
+    chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       if (!msg || !msg.type) return false;
+      if (sender && chrome.runtime && chrome.runtime.id && sender.id && sender.id !== chrome.runtime.id) {
+        return false;
+      }
 
       if (msg.type === 'PING') {
         sendResponse({ ok: true });

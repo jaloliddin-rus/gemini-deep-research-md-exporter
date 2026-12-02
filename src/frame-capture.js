@@ -19,7 +19,7 @@
   var MAX_RASTER_HEIGHT = 2800;
   var MIN_VISUAL_DIM = 40;
 
-  var SKIP_TAGS = new Set(['SCRIPT', 'NOSCRIPT', 'TEMPLATE', 'IFRAME']);
+  var SKIP_TAGS = new Set(['SCRIPT', 'NOSCRIPT', 'TEMPLATE', 'IFRAME', 'OBJECT', 'EMBED', 'APPLET', 'BASE', 'META']);
   var VOID_XHTML_TAGS = new Set(['AREA', 'BASE', 'BR', 'COL', 'EMBED', 'HR', 'IMG', 'INPUT', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR']);
 
   var SVG_CAMEL_ATTRS = {
@@ -611,7 +611,8 @@
   function stripUnsafeCss(cssText) {
     return String(cssText || '')
       .replace(/@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*'|[^;\r\n]+)[^;]*;?/gi, '')
-      .replace(/url\(\s*(?:"(?:https?:)?\/\/[^"]*"|'(?:https?:)?\/\/[^']*'|(?:https?:)?\/\/[^)\s]+)\s*\)/gi, 'none');
+      .replace(/url\(\s*(?:"(?:https?:)?\/\/[^"]*"|'(?:https?:)?\/\/[^']*'|(?:https?:)?\/\/[^)\s]+)\s*\)/gi, 'none')
+      .replace(/url\(\s*(?:"javascript:[^"]*"|'javascript:[^']*'|javascript:[^)\s]+)\s*\)/gi, 'none');
   }
 
   function escapeXmlAttr(str) {
@@ -762,6 +763,9 @@
       if (lower === 'style') continue; // Handled separately
 
       var val = String(a.value == null ? '' : a.value);
+      if ((lower === 'href' || lower === 'xlink:href' || lower === 'src') && /^(?:javascript|vbscript):/i.test(val.trim())) {
+        continue;
+      }
       if ((lower === 'href' || lower === 'xlink:href') && getTag(srcEl) === 'IMAGE') {
         if (inlineImageMap && inlineImageMap[val]) {
           val = inlineImageMap[val];

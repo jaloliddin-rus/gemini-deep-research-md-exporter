@@ -109,12 +109,15 @@
         .replace(/[\/\\:*?"<>|]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim()
-        .replace(/[. ]+$/g, '');
+        .replace(/^[. ]+|[. ]+$/g, '');
 
       if (clean.length > 100) {
-        clean = clean.slice(0, 100).trim().replace(/[. ]+$/g, '');
+        clean = clean.slice(0, 100).trim().replace(/^[. ]+|[. ]+$/g, '');
       }
       if (clean) {
+        if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(clean)) {
+          clean = 'Gemini ' + clean;
+        }
         return clean + '.md';
       }
     }

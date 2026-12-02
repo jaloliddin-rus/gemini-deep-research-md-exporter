@@ -1305,7 +1305,7 @@
       .replace(/[ \t]{2,}/g, ' ')
       .trim();
 
-    if (!rawHref || /^javascript:/i.test(rawHref)) {
+    if (!rawHref || /^(?:javascript|vbscript|data):/i.test(rawHref)) {
       return label;
     }
 

@@ -137,7 +137,8 @@
       var c = candidates[i];
       var opt = document.createElement('option');
       opt.value = c.id;
-      opt.textContent = c.label + ' — ' + c.title + ' (' + c.wordCount + 'w)';
+      var labelTitle = c.displayTitle || c.title;
+      opt.textContent = c.label + ' — ' + labelTitle + ' (' + c.wordCount + 'w)';
       if (c.id === activeId) opt.selected = true;
       candidateSelect.appendChild(opt);
     }

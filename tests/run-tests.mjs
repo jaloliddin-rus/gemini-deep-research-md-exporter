@@ -8,6 +8,7 @@ const shared = require('../src/shared.js');
 const converter = require('../src/converter.js');
 const extractor = require('../src/extractor.js');
 const frameCapture = require('../src/frame-capture.js');
+const background = require('../src/background.js');
 
 // ---------------------------------------------------------------------------
 // 1. Shared utilities
@@ -995,4 +996,220 @@ test('frameCapture normalizes mislabeled data:image/png JPEG magic bytes and han
   const foHtml = frameCapture.buildForeignObjectSvg(docHtmlOnly, { width: 994, height: 803, background: '#ffffff' });
   assert.ok(foHtml.svgString.includes('Regional Grid Model Coverage Across Peak Demand Scenarios'));
   assert.ok(foHtml.svgString.includes('.swatch-high'));
+});
+
+// ---------------------------------------------------------------------------
+// 7. Target picker UX improvements (boilerplate filtering, snippet labels, clean word counts)
+// ---------------------------------------------------------------------------
+
+test('extractor hides Deep Research completion boilerplate when panel is open, labels inline responses with snippets, and aligns wordCount', () => {
+  const planParagraph = 'Research plan covering interactive terminal bridges between Claude Code and Antigravity CLI across macOS and Linux environments with detailed architecture comparisons and benchmark methodology. '.repeat(3);
+  const unusedSourceNoise = Array.from({ length: 40 }, (_, i) =>
+    `<browse-web-item><a href="https://example.org/unused-${i}">Unused background browsing source number ${i} with extra descriptive words</a></browse-web-item>`
+  ).join('');
+
+  const html = `
+    <html><head><title>CLI Agent Interoperability - Google Gemini</title></head><body>
+      <div id="chat-history">
+        <model-response>
+          <message-content>
+            <model-thoughts><div class="thoughts-container">Internal hidden reasoning tokens that should not count toward words.</div></model-thoughts>
+            <div class="markdown"><p>${planParagraph}</p></div>
+          </message-content>
+        </model-response>
+        <model-response>
+          <message-content>
+            <div class="markdown"><p>I've completed your research. Feel free to ask me follow-up questions or request changes.</p></div>
+          </message-content>
+          <deep-research-entry-chip><span>Claude Code Antigravity CLI Bridges</span><button>Open</button></deep-research-entry-chip>
+        </model-response>
+      </div>
+      <deep-research-immersive-panel>
+        <toolbar class="extended-response-toolbar">
+          <span class="title-text">Claude Code Antigravity CLI Bridges</span>
+          <div class="action-buttons"><button>Contents</button><button>Share</button></div>
+        </toolbar>
+        <div class="container">
+          <div class="structured-content-container">
+            <h1>Interactive Bridges Between Claude Code and CLI</h1>
+            <p>Connecting an interactive Claude Code session to Antigravity CLI requires a clean local broker protocol.</p>
+          </div>
+          <figure><img src="https://lh3.googleusercontent.com/diagram.png" width="600" alt="Architecture"></figure>
+          <deep-research-source-lists>
+            <div class="used-sources">
+              <browse-web-item><a href="https://github.com/example/bridge">Bridge Repo</a></browse-web-item>
+            </div>
+            <div class="unused-sources">${unusedSourceNoise}</div>
+          </deep-research-source-lists>
+        </div>
+      </deep-research-immersive-panel>
+    </body></html>
+  `;
+
+  const doc = parseHTML(html, {
+    url: 'https://gemini.google.com/app/4a9ac1d8fad8cad7',
+    title: 'CLI Agent Interoperability - Google Gemini'
+  });
+  const candidates = extractor.detectCandidates(doc);
+
+  // Only 2 candidates: the Deep Research Panel and the substantial Research Plan (21w completion boilerplate hidden)
+  assert.equal(candidates.length, 2);
+  assert.equal(candidates[0].kind, 'deep-research-panel');
+  assert.equal(candidates[1].kind, 'inline-response');
+
+  // Panel wordCount before extraction excludes unused sources and toolbar noise
+  assert.ok(candidates[0].wordCount < 60, `Expected clean panel wordCount < 60, got ${candidates[0].wordCount}`);
+
+  // Inline response without headings gets a snippet displayTitle instead of repeating the browser tab title
+  assert.equal(candidates[1].title, 'CLI Agent Interoperability');
+  assert.ok(candidates[1].displayTitle.startsWith('Research plan covering interactive terminal bridges'));
+  assert.ok(candidates[1].displayTitle.endsWith('…'));
+  assert.ok(candidates[1].displayTitle.length <= 55);
+
+  // Extracted result aligns candidate wordCount with stats.words
+  const res = extractor.extractReport(doc);
+  assert.equal(res.ok, true);
+  assert.equal(res.candidate.wordCount, res.stats.words);
+  assert.equal(res.candidates[0].wordCount, res.stats.words);
+  assert.equal(res.candidates[1].displayTitle, candidates[1].displayTitle);
+});
+
+// ---------------------------------------------------------------------------
+// 8. Security hardening (sender validation, SSRF, MIME sniffing, filename & URL sanitization)
+// ---------------------------------------------------------------------------
+
+test('background isAuthorizedSender enforces extension ID, Gemini origin, and top-frame privileges', () => {
+  const extId = 'keolnhalgajfgaoacdfooadfckgcklpl';
+  const geminiTop = {
+    id: extId,
+    frameId: 0,
+    url: 'https://gemini.google.com/app/abc123',
+    tab: { id: 42, windowId: 1, url: 'https://gemini.google.com/app/abc123' }
+  };
+  const geminiSubframe = {
+    id: extId,
+    frameId: 7,
+    url: 'https://abc123.scf.usercontent.goog/shim.html',
+    tab: { id: 42, windowId: 1, url: 'https://gemini.google.com/app/abc123' }
+  };
+  const popupSender = {
+    id: extId,
+    url: `chrome-extension://${extId}/popup/popup.html`
+  };
+  const nonGeminiTab = {
+    id: extId,
+    frameId: 0,
+    url: 'https://evil.example.com/',
+    tab: { id: 99, windowId: 1, url: 'https://evil.example.com/' }
+  };
+  const wrongExt = {
+    id: 'otherextensionid',
+    frameId: 0,
+    url: 'https://gemini.google.com/app/abc123',
+    tab: { id: 42, windowId: 1, url: 'https://gemini.google.com/app/abc123' }
+  };
+
+  assert.equal(background.isAuthorizedSender('DOWNLOAD_MARKDOWN', geminiTop, extId), true);
+  assert.equal(background.isAuthorizedSender('DOWNLOAD_MARKDOWN', popupSender, extId), true);
+  assert.equal(background.isAuthorizedSender('DOWNLOAD_MARKDOWN', geminiSubframe, extId), false);
+  assert.equal(background.isAuthorizedSender('DOWNLOAD_MARKDOWN', nonGeminiTab, extId), false);
+  assert.equal(background.isAuthorizedSender('DOWNLOAD_MARKDOWN', wrongExt, extId), false);
+
+  assert.equal(background.isAuthorizedSender('CAPTURE_VISIBLE_TAB', geminiTop, extId), true);
+  assert.equal(background.isAuthorizedSender('CAPTURE_VISIBLE_TAB', geminiSubframe, extId), false);
+  assert.equal(background.isAuthorizedSender('CAPTURE_VISIBLE_TAB', popupSender, extId), false);
+
+  assert.equal(background.isAuthorizedSender('EXTRACT_IFRAME_VISUALS', geminiTop, extId), true);
+  assert.equal(background.isAuthorizedSender('EXTRACT_IFRAME_VISUALS', geminiSubframe, extId), false);
+  assert.equal(background.isAuthorizedSender('EXTRACT_IFRAME_VISUALS', nonGeminiTab, extId), false);
+
+  assert.equal(background.isAuthorizedSender('FETCH_IMAGE_DATA_URL', geminiTop, extId), true);
+  assert.equal(background.isAuthorizedSender('FETCH_IMAGE_DATA_URL', geminiSubframe, extId), true);
+  assert.equal(background.isAuthorizedSender('FETCH_IMAGE_DATA_URL', nonGeminiTab, extId), false);
+  assert.equal(background.isAuthorizedSender('UNKNOWN_MSG', geminiTop, extId), false);
+});
+
+test('background validateImageUrl and isPrivateOrLocalHost block SSRF/local targets and narrow Google cookie hosts', () => {
+  const blockedUrls = [
+    'http://localhost:8080/secret.png',
+    'http://sub.localhost/a.png',
+    'http://127.0.0.1:3000/img.png',
+    'http://10.0.0.5/internal.png',
+    'http://172.16.0.1/internal.png',
+    'http://192.168.1.1/router.png',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://[::1]:8080/a.png',
+    'http://[fe80::1]/a.png',
+    'http://[fc00::1]/a.png',
+    'http://[::ffff:127.0.0.1]/a.png',
+    'http://intranet/logo.png',
+    'http://printer.local/status.png',
+    'http://service.internal/img.png',
+    'https://user:pass@example.com/img.png',
+    'file:///etc/passwd',
+    'javascript:alert(1)'
+  ];
+  for (const u of blockedUrls) {
+    assert.equal(background.validateImageUrl(u).ok, false, `Expected blocked URL: ${u}`);
+  }
+
+  assert.equal(background.validateImageUrl('https://lh3.googleusercontent.com/chart.png').ok, true);
+  assert.equal(background.validateImageUrl('https://example.com/assets/chart.png').ok, true);
+
+  // Google cookie hosts narrowed to image/Gemini hosts only
+  assert.equal(background.isGoogleImageHost('lh3.googleusercontent.com'), true);
+  assert.equal(background.isGoogleImageHost('ssl.gstatic.com'), true);
+  assert.equal(background.isGoogleImageHost('gemini.google.com'), true);
+  assert.equal(background.isGoogleImageHost('mail.google.com'), false);
+  assert.equal(background.isGoogleImageHost('drive.google.com'), false);
+  assert.equal(background.isGoogleImageHost('docs.google.com'), false);
+  assert.equal(background.isGoogleImageHost('evilgoogleusercontent.com'), false);
+});
+
+test('background sniffImageMime validates real images and rejects HTML/JSON/scripted SVG payloads', () => {
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+  const jpegBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0]);
+  const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+  const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+  const cleanSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>');
+  const scriptedSvg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const htmlPayload = new TextEncoder().encode('<!DOCTYPE html><html><body>secret token</body></html>');
+  const jsonPayload = new TextEncoder().encode('{"secret":"value"}');
+
+  assert.equal(background.sniffImageMime(pngBytes, 'application/octet-stream'), 'image/png');
+  assert.equal(background.sniffImageMime(jpegBytes, ''), 'image/jpeg');
+  assert.equal(background.sniffImageMime(gifBytes, ''), 'image/gif');
+  assert.equal(background.sniffImageMime(webpBytes, ''), 'image/webp');
+  assert.equal(background.sniffImageMime(cleanSvg, 'image/svg+xml'), 'image/svg+xml');
+
+  assert.equal(background.sniffImageMime(scriptedSvg, 'image/svg+xml'), null);
+  assert.equal(background.sniffImageMime(htmlPayload, 'text/html'), null);
+  assert.equal(background.sniffImageMime(jsonPayload, 'application/json'), null);
+});
+
+test('sanitizeDownloadFilename and slugifyFilename prevent path traversal, dotfiles, and reserved names', () => {
+  assert.equal(background.sanitizeDownloadFilename('../../etc/passwd'), 'passwd.md');
+  assert.equal(background.sanitizeDownloadFilename('C:\\Windows\\System32\\payload.exe'), 'payload.exe.md');
+  assert.equal(background.sanitizeDownloadFilename('.bashrc'), 'bashrc.md');
+  assert.equal(background.sanitizeDownloadFilename('CON'), 'Gemini CON.md');
+  assert.equal(background.sanitizeDownloadFilename('..'), 'Gemini Deep Research ' + new Date().toISOString().slice(0, 10) + '.md');
+  assert.equal(shared.slugifyFilename('...hidden-report...'), 'hidden-report.md');
+  assert.equal(shared.slugifyFilename('NUL'), 'Gemini NUL.md');
+});
+
+test('converter and frameCapture strip vbscript/data links and unsafe embedded tags', () => {
+  const linkDoc = parseHTML(
+    '<p><a href="vbscript:msgbox(1)">vb link</a> and <a href="data:text/html,<script>alert(1)</script>">data link</a> and <a href="https://example.com">safe</a></p>'
+  );
+  const md = converter.htmlNodeToMarkdown(linkDoc.body.firstElementChild);
+  assert.equal(md, 'vb link and data link and [safe](https://example.com)\n');
+
+  const iframeDoc = parseHTML(
+    '<div><object data="evil.swf"></object><embed src="evil.swf"><a href="javascript:alert(1)">click</a><p>Visible chart label</p></div>'
+  );
+  const fo = frameCapture.buildForeignObjectSvg(iframeDoc, { width: 400, height: 200, background: '#ffffff' });
+  assert.ok(!fo.svgString.includes('<object'));
+  assert.ok(!fo.svgString.includes('<embed'));
+  assert.ok(!fo.svgString.includes('javascript:alert'));
+  assert.ok(fo.svgString.includes('Visible chart label'));
 });

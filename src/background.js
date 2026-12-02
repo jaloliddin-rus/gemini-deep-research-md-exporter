@@ -1,10 +1,20 @@
 'use strict';
 
-importScripts('/src/shared.js');
+if (typeof importScripts === 'function') {
+  importScripts('/src/shared.js');
+}
 
 var shared = globalThis.GeminiMdExporter || {};
+if ((!shared.utf8ToBase64 || !shared.slugifyFilename) && typeof require === 'function') {
+  try {
+    shared = Object.assign({}, require('./shared.js'), shared);
+  } catch (_err) {
+    // Ignore in browser contexts
+  }
+}
 var utf8ToBase64 = shared.utf8ToBase64;
 var arrayBufferToBase64 = shared.arrayBufferToBase64;
+var slugifyFilename = shared.slugifyFilename;
 
 var MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 var IMAGE_FETCH_TIMEOUT_MS = 10000;
@@ -13,15 +23,78 @@ var MIN_CAPTURE_INTERVAL_MS = 550;
 var captureQueue = Promise.resolve();
 var lastCaptureTimestamp = 0;
 
+function isGeminiUrl(url) {
+  return typeof url === 'string' && /^https:\/\/gemini\.google\.com(?:\/|$|\?|#)/i.test(url);
+}
+
+function isAuthorizedSender(msgType, sender, runtimeId) {
+  if (!sender || typeof sender !== 'object') return false;
+  var expectedId = runtimeId || (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+  if (expectedId && sender.id !== expectedId) {
+    return false;
+  }
+
+  var isExtPage = !!(
+    !sender.tab &&
+    typeof sender.url === 'string' &&
+    expectedId &&
+    sender.url.indexOf('chrome-extension://' + expectedId + '/') === 0
+  );
+  var isGeminiTopFrame = !!(
+    sender.tab &&
+    typeof sender.tab.id === 'number' &&
+    sender.frameId === 0 &&
+    isGeminiUrl(sender.tab.url) &&
+    isGeminiUrl(sender.url)
+  );
+  var isGeminiAnyFrame = !!(
+    sender.tab &&
+    typeof sender.tab.id === 'number' &&
+    isGeminiUrl(sender.tab.url)
+  );
+
+  if (msgType === 'DOWNLOAD_MARKDOWN') {
+    return isExtPage || isGeminiTopFrame;
+  }
+  if (msgType === 'CAPTURE_VISIBLE_TAB' || msgType === 'EXTRACT_IFRAME_VISUALS') {
+    return isGeminiTopFrame;
+  }
+  if (msgType === 'FETCH_IMAGE_DATA_URL') {
+    return isGeminiAnyFrame;
+  }
+  return false;
+}
+
+function sanitizeDownloadFilename(rawName) {
+  var base = String(rawName == null ? '' : rawName)
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .replace(/^.*[\/\\]/, '')
+    .trim();
+  if (!base) {
+    return 'Gemini Deep Research.md';
+  }
+  // Strip any non-.md extension like .exe/.html/.sh before slugifying so output is always a safe .md file
+  var withoutBadExt = base.replace(/\.(?:md)$/i, '');
+  var safe = typeof slugifyFilename === 'function'
+    ? slugifyFilename(withoutBadExt)
+    : (withoutBadExt.replace(/[\/\\:*?"<>|]/g, ' ').replace(/\s+/g, ' ').replace(/^[. ]+|[. ]+$/g, '') || 'Gemini Deep Research') + '.md';
+  safe = safe.replace(/[\/\\]/g, ' ').trim();
+  if (!/\.md$/i.test(safe)) {
+    safe += '.md';
+  }
+  return safe;
+}
+
 function downloadMarkdown(filename, markdown, saveAs) {
   return new Promise(function (resolve) {
     try {
+      var safeFilename = sanitizeDownloadFilename(filename);
       var b64 = utf8ToBase64(markdown || '');
       var dataUrl = 'data:text/markdown;charset=utf-8;base64,' + b64;
       chrome.downloads.download(
         {
           url: dataUrl,
-          filename: filename || 'Gemini Deep Research.md',
+          filename: safeFilename,
           saveAs: !!saveAs,
           conflictAction: 'uniquify'
         },
@@ -135,15 +208,86 @@ function extractIframeVisuals(tabId, targets) {
     });
 }
 
+function isPrivateOrLocalHost(hostname) {
+  var h = String(hostname || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '');
+  if (!h) return true;
+  if (
+    h === 'localhost' ||
+    /\.localhost$/.test(h) ||
+    /\.local$/.test(h) ||
+    /\.internal$/.test(h) ||
+    /\.home\.arpa$/.test(h)
+  ) {
+    return true;
+  }
+
+  // IPv6 literals: allow only global unicast 2000::/3 (blocks ::1, ::, fc00::/7, fe80::/10, ::ffff:*)
+  if (h.indexOf(':') !== -1) {
+    return !/^[23][0-9a-f]{0,3}:/i.test(h);
+  }
+
+  // IPv4 dotted quad
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(h)) {
+    var parts = h.split('.').map(function (p) { return parseInt(p, 10); });
+    if (parts.some(function (n) { return isNaN(n) || n < 0 || n > 255; })) {
+      return true;
+    }
+    var a = parts[0];
+    var b = parts[1];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  // Reject single-label intranet hostnames (e.g. router, metadata, intranet)
+  if (h.indexOf('.') === -1) {
+    return true;
+  }
+
+  return false;
+}
+
+function validateImageUrl(rawUrl) {
+  var parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch (_err) {
+    return { ok: false, error: 'Invalid image URL' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, error: 'Unsupported protocol' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: 'URL credentials are not allowed' };
+  }
+  if (isPrivateOrLocalHost(parsed.hostname)) {
+    return { ok: false, error: 'Private or local host blocked' };
+  }
+  return { ok: true, url: parsed };
+}
+
 function isGoogleImageHost(hostname) {
-  return /(?:^|\.)(?:googleusercontent\.com|google\.com|gstatic\.com)$/i.test(String(hostname || ''));
+  var h = String(hostname || '').trim().toLowerCase().replace(/\.$/, '');
+  return (
+    h === 'gemini.google.com' ||
+    h === 'googleusercontent.com' ||
+    /\.googleusercontent\.com$/.test(h) ||
+    h === 'gstatic.com' ||
+    /\.gstatic\.com$/.test(h)
+  );
 }
 
 function sniffImageMime(bytes, contentTypeHeader) {
-  var ct = String(contentTypeHeader || '').split(';')[0].trim().toLowerCase();
-  if (/^image\/[a-z0-9.+-]+$/i.test(ct)) {
-    return ct;
-  }
+  if (!bytes || bytes.length === 0) return null;
+
   if (bytes.length >= 4) {
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) {
       return 'image/png';
@@ -151,7 +295,7 @@ function sniffImageMime(bytes, contentTypeHeader) {
     if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
       return 'image/jpeg';
     }
-    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
       return 'image/gif';
     }
     if (
@@ -161,28 +305,54 @@ function sniffImageMime(bytes, contentTypeHeader) {
     ) {
       return 'image/webp';
     }
+    if (bytes[0] === 0x42 && bytes[1] === 0x4D) {
+      return 'image/bmp';
+    }
+    if (bytes[0] === 0x00 && bytes[1] === 0x00 && bytes[2] === 0x01 && bytes[3] === 0x00) {
+      return 'image/x-icon';
+    }
+    if (
+      bytes.length >= 12 &&
+      bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70
+    ) {
+      try {
+        var brand = new TextDecoder().decode(bytes.subarray(8, Math.min(16, bytes.length))).toLowerCase();
+        if (brand.indexOf('avif') !== -1 || brand.indexOf('avis') !== -1) {
+          return 'image/avif';
+        }
+      } catch (_err) {
+        // Ignore decode failure
+      }
+    }
   }
+
   try {
-    var head = new TextDecoder().decode(bytes.subarray(0, Math.min(256, bytes.length))).trimStart();
-    if (/^<svg\b|^<\?xml\b/i.test(head)) {
+    var head = new TextDecoder().decode(bytes.subarray(0, Math.min(512, bytes.length))).trimStart();
+    if (/^<svg\b/i.test(head) || (/^<\?xml\b/i.test(head) && /<svg\b/i.test(head))) {
+      var fullSample = new TextDecoder().decode(bytes.subarray(0, Math.min(8192, bytes.length)));
+      if (/<script\b|<html\b/i.test(fullSample)) {
+        return null;
+      }
       return 'image/svg+xml';
     }
   } catch (_err) {
     // Ignore decode failure
   }
-  return 'image/png';
+
+  var ct = String(contentTypeHeader || '').split(';')[0].trim().toLowerCase();
+  if (/^image\/[a-z0-9.+-]+$/i.test(ct) && ct !== 'image/svg+xml') {
+    return ct;
+  }
+
+  return null;
 }
 
 function fetchImageAsDataUrl(rawUrl) {
-  var parsed;
-  try {
-    parsed = new URL(String(rawUrl || ''));
-  } catch (_err) {
-    return Promise.resolve({ ok: false, error: 'Invalid image URL' });
+  var checked = validateImageUrl(rawUrl);
+  if (!checked.ok) {
+    return Promise.resolve({ ok: false, error: checked.error });
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return Promise.resolve({ ok: false, error: 'Unsupported protocol' });
-  }
+  var parsed = checked.url;
 
   var controller = typeof AbortController === 'function' ? new AbortController() : null;
   var timer = controller ? setTimeout(function () { controller.abort(); }, IMAGE_FETCH_TIMEOUT_MS) : null;
@@ -199,6 +369,12 @@ function fetchImageAsDataUrl(rawUrl) {
       if (!resp.ok) {
         throw new Error('HTTP ' + resp.status);
       }
+      if (resp.url) {
+        var finalCheck = validateImageUrl(resp.url);
+        if (!finalCheck.ok) {
+          throw new Error(finalCheck.error || 'Redirected to disallowed URL');
+        }
+      }
       var cl = parseInt(resp.headers.get('content-length') || '0', 10);
       if (cl > MAX_IMAGE_BYTES) {
         throw new Error('Image exceeds size limit');
@@ -214,6 +390,9 @@ function fetchImageAsDataUrl(rawUrl) {
       }
       var bytes = new Uint8Array(res.buf);
       var mime = sniffImageMime(bytes, res.contentType);
+      if (!mime) {
+        throw new Error('Response is not a valid image');
+      }
       var b64 = arrayBufferToBase64(bytes);
       return {
         ok: true,
@@ -257,40 +436,46 @@ function ensureContentScript(tabId) {
   });
 }
 
-chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
-  if (!msg || !msg.type) return false;
+if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+  chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (!msg || !msg.type) return false;
+    if (!isAuthorizedSender(msg.type, sender, chrome.runtime.id)) {
+      sendResponse({ ok: false, error: 'Unauthorized sender' });
+      return false;
+    }
 
-  if (msg.type === 'DOWNLOAD_MARKDOWN') {
-    downloadMarkdown(msg.filename, msg.markdown, msg.saveAs).then(sendResponse);
-    return true;
-  }
+    if (msg.type === 'DOWNLOAD_MARKDOWN') {
+      downloadMarkdown(msg.filename, msg.markdown, msg.saveAs).then(sendResponse);
+      return true;
+    }
 
-  if (msg.type === 'FETCH_IMAGE_DATA_URL') {
-    fetchImageAsDataUrl(msg.url).then(sendResponse);
-    return true;
-  }
+    if (msg.type === 'FETCH_IMAGE_DATA_URL') {
+      fetchImageAsDataUrl(msg.url).then(sendResponse);
+      return true;
+    }
 
-  if (msg.type === 'CAPTURE_VISIBLE_TAB') {
-    var winId = sender && sender.tab ? sender.tab.windowId : undefined;
-    captureTabPng(winId).then(sendResponse);
-    return true;
-  }
+    if (msg.type === 'CAPTURE_VISIBLE_TAB') {
+      var winId = sender && sender.tab ? sender.tab.windowId : undefined;
+      captureTabPng(winId).then(sendResponse);
+      return true;
+    }
 
-  if (msg.type === 'EXTRACT_IFRAME_VISUALS') {
-    var tabId = sender && sender.tab ? sender.tab.id : null;
-    extractIframeVisuals(tabId, msg.targets).then(sendResponse);
-    return true;
-  }
+    if (msg.type === 'EXTRACT_IFRAME_VISUALS') {
+      var tabId = sender && sender.tab ? sender.tab.id : null;
+      extractIframeVisuals(tabId, msg.targets).then(sendResponse);
+      return true;
+    }
 
-  return false;
-});
+    return false;
+  });
+}
 
-if (chrome.commands && chrome.commands.onCommand) {
+if (typeof chrome !== 'undefined' && chrome.commands && chrome.commands.onCommand) {
   chrome.commands.onCommand.addListener(function (command) {
     if (command !== 'export-markdown') return;
     chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
       var tab = tabs && tabs[0];
-      if (!tab || !tab.id || !tab.url || tab.url.indexOf('https://gemini.google.com/') !== 0) {
+      if (!tab || !tab.id || !isGeminiUrl(tab.url)) {
         return;
       }
       ensureContentScript(tab.id)
@@ -302,4 +487,16 @@ if (chrome.commands && chrome.commands.onCommand) {
         });
     });
   });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    isGeminiUrl: isGeminiUrl,
+    isAuthorizedSender: isAuthorizedSender,
+    sanitizeDownloadFilename: sanitizeDownloadFilename,
+    isPrivateOrLocalHost: isPrivateOrLocalHost,
+    validateImageUrl: validateImageUrl,
+    isGoogleImageHost: isGoogleImageHost,
+    sniffImageMime: sniffImageMime
+  };
 }
