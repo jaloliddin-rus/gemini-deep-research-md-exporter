@@ -25,7 +25,9 @@ Works in **Vivaldi**, **Google Chrome**, **Edge**, **Brave**, and other Chromium
 
 - **Direct Deep Research extraction** from Gemini's immersive report panel (`deep-research-immersive-panel`), Canvas panels, inline responses, or selected text.
 - **Preserves rich formatting & visuals**: headings, nested lists, task checkboxes, blockquotes, GFM pipe tables (stripping *Export to Sheets* footers), fenced code blocks with language tags (stripping *Copy* buttons), LaTeX math (`$...$` / `$$...$$`), and **images, figures, charts, and diagrams** (`<img>`, `<canvas>`, `<svg>`, `<web-preview>` chart iframes via direct in-iframe Canvas/SVG/DOM extraction with automatic screenshot fallback, and Shadow DOM media).
-- **Self-contained Base64 images**: embeds report visuals using clean reference-style `[image1]: <data:image/...;base64,...>` definitions (matching Google Docs Markdown export), or optionally links to external image URLs.
+- **Self-contained Base64 images & original SVGs**: embeds report visuals using clean reference-style `[image1]: <data:image/...;base64,...>` definitions (matching Google Docs Markdown export), preserving original vector `<svg>` charts and diagrams as crisp `data:image/svg+xml;base64,...` (with PNG for canvas/raster visuals), or optionally using external image URLs or excluding images completely.
+- **Select what to copy or export**: pick any combination of **Report**, **Research Plan**, and **Prompt** directly from the extension popup or the compact in-page toolbar selector menu (applied to both Copy and Download `.md`).
+- **Readiness-aware in-page controls**: in-page Export/Copy buttons wait until the Deep Research report has finished researching and streaming before appearing.
 - **Asks where to save by default**: the in-page **Export .md** button opens the native Save As picker directly (even when Vivaldi is set to auto-save extension downloads), and popup/shortcut exports pass `saveAs: true`.
 - **Smart citation & used-only sources**:
   - Resolves inline `<source-footnote>` citations cleanly inside sentences without splitting paragraphs
@@ -68,8 +70,9 @@ Install directly in **Google Chrome**, **Vivaldi**, **Microsoft Edge**, **Brave*
 
 ## Export Options
 
+- **Include in copy & export**: Choose any combination of **Report**, **Research Plan**, and **Prompt** (available in both the popup and the in-page toolbar dropdown).
 - **Citation format**: `Inline links`, `Footnotes`, `Plain`, or `Strip citations`.
-- **Images & charts**: `Embed images (base64)` (default, portable single-file `.md`) or `Image links (URLs only)`.
+- **Images & charts**: `Embed images (keep original SVG)` (default, portable single-file `.md` preserving vector SVGs), `Image links (URLs only)`, or `Exclude images`.
 - **Include Sources section**: Appends a clean numbered `## Sources` list when sources exist and aren't already present in the report body.
 - **Include YAML frontmatter**: Prepends `title`, `source`, `exported_at`, `generator`, and `sources_count` YAML metadata.
 - **Ask where to save (Save As)**: Enabled by default — opens a Save As dialog instead of saving silently to Downloads.

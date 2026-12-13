@@ -8,24 +8,35 @@
 
   var api = root.GeminiMdExporter || {};
   var loadSettings = api.loadSettings;
+  var saveSettings = api.saveSettings;
   var DEFAULT_SETTINGS = api.DEFAULT_SETTINGS || {
     settingsVersion: 2,
     citationStyle: 'inline',
     imageMode: 'embed',
     includeSources: true,
     includeFrontmatter: false,
+    includePrompt: false,
+    includeResearchPlan: false,
+    includeReport: true,
     saveAs: true,
     showInPageButton: true
   };
   var STORAGE_KEY = api.STORAGE_KEY || 'geminiMdExporterSettings';
   var detectCandidates = api.detectCandidates;
+  var detectExportItems = api.detectExportItems;
   var extractReport = api.extractReport;
   var applyResolvedImageDataUrls = api.applyResolvedImageDataUrls;
 
   var currentSettings = Object.assign({}, DEFAULT_SETTINGS);
+  var lastActiveImageMode = 'embed';
   var pillDismissed = false;
   var syncTimer = null;
+  var settleTimer = null;
   var toastTimer = null;
+  var STREAM_SETTLE_MS = 1500;
+  var panelStabilityMap = typeof WeakMap === 'function' ? new WeakMap() : null;
+  var activePopover = null;
+  var activePopoverAnchor = null;
 
   var DOWNLOAD_ICON_SVG =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -44,6 +55,11 @@
   var CHECK_ICON_SVG =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
     '<polyline points="20 6 9 17 4 12"></polyline>' +
+    '</svg>';
+
+  var CHEVRON_DOWN_SVG =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polyline points="6 9 12 15 18 9"></polyline>' +
     '</svg>';
 
   function detectDarkTheme() {
@@ -326,7 +342,7 @@
         }
 
         // Hide our floating UI overlays cleanly for the capture frame
-        var uiOverlays = Array.from(document.querySelectorAll('[data-gemini-md-exporter="toast"], [data-gemini-md-exporter="floating-pill"]'));
+        var uiOverlays = Array.from(document.querySelectorAll('[data-gemini-md-exporter="toast"], [data-gemini-md-exporter="floating-pill"], [data-gemini-md-exporter="selector-popover"]'));
         var prevVis = uiOverlays.map(function (el) { return el.style.visibility; });
         uiOverlays.forEach(function (el) { el.style.visibility = 'hidden'; });
 
@@ -580,11 +596,6 @@
   function resolveSingleAsset(asset) {
     if (!asset) return Promise.resolve(null);
     if (asset.dataUrl && asset.dataUrl.indexOf('data:image/') === 0) {
-      if (asset.kind === 'svg') {
-        return rasterizeSvgDataUrl(asset.dataUrl).then(function (pngUrl) {
-          return pngUrl || asset.dataUrl;
-        });
-      }
       return Promise.resolve(asset.dataUrl);
     }
     if (asset.src && asset.src.indexOf('blob:') === 0) {
@@ -630,6 +641,9 @@
   }
 
   function embedReportImages(extractResult, imageMode) {
+    if (imageMode === 'exclude') {
+      return Promise.resolve(extractResult);
+    }
     if (!extractResult || !extractResult.ok || !extractResult.imageAssets || extractResult.imageAssets.length === 0) {
       return Promise.resolve(extractResult);
     }
@@ -805,6 +819,19 @@
     return parts.join(', ');
   }
 
+  function formatActionTargetLabel(result) {
+    var items = result && Array.isArray(result.includedItems) ? result.includedItems : [];
+    if (items.length === 0 || (items.length === 1 && items[0] === 'report')) {
+      return 'Markdown';
+    }
+    var labels = {
+      prompt: 'Prompt',
+      'research-plan': 'Research Plan',
+      report: 'Report'
+    };
+    return items.map(function (k) { return labels[k] || k; }).join(' + ');
+  }
+
   function saveWithFilePicker(suggestedFilename, produceResultFn) {
     var pickerPromise;
     try {
@@ -859,7 +886,7 @@
       return runEmbed().then(function (finalResult) {
         return copyTextToClipboard(finalResult.markdown).then(function () {
           flashButtonFeedback(triggerBtn, triggerBtn && triggerBtn.classList.contains('gdr-md-copy-btn') ? '' : 'Copied!');
-          showToast('Copied Markdown (' + formatSummaryStats(finalResult) + ')');
+          showToast('Copied ' + formatActionTargetLabel(finalResult) + ' (' + formatSummaryStats(finalResult) + ')');
           return serializeExtractionForMessage(finalResult);
         }).catch(function () {
           showToast('Clipboard copy failed. Try using the popup.', true);
@@ -940,8 +967,269 @@
     return null;
   }
 
+  function closeSelectorPopover() {
+    if (activePopover && activePopover.parentNode) {
+      activePopover.parentNode.removeChild(activePopover);
+    }
+    if (activePopoverAnchor) {
+      activePopoverAnchor.setAttribute('aria-expanded', 'false');
+    }
+    activePopover = null;
+    activePopoverAnchor = null;
+  }
+
+  function positionPopover(popover, anchorBtn, openUpward) {
+    if (!popover || !anchorBtn || typeof anchorBtn.getBoundingClientRect !== 'function') return;
+    var rect = anchorBtn.getBoundingClientRect();
+    var vw = window.innerWidth || 1280;
+    var vh = window.innerHeight || 800;
+    var popW = popover.offsetWidth || 230;
+    var popH = popover.offsetHeight || 220;
+
+    var left = Math.min(vw - popW - 12, Math.max(12, rect.right - popW));
+    var top;
+    if (openUpward || (rect.bottom + popH + 12 > vh && rect.top - popH - 12 > 0)) {
+      top = Math.max(12, rect.top - popH - 6);
+    } else {
+      top = Math.min(vh - popH - 12, rect.bottom + 6);
+    }
+    popover.style.left = Math.round(left) + 'px';
+    popover.style.top = Math.round(top) + 'px';
+  }
+
+  function persistPopoverSettings(partial) {
+    currentSettings = Object.assign({}, currentSettings, partial);
+    if (currentSettings.imageMode && currentSettings.imageMode !== 'exclude') {
+      lastActiveImageMode = currentSettings.imageMode;
+    }
+    if (typeof saveSettings === 'function') {
+      saveSettings(partial).then(function (saved) {
+        if (saved) currentSettings = saved;
+      });
+    }
+  }
+
+  function toggleSelectorPopover(anchorBtn, candidateId, openUpward) {
+    if (activePopover && activePopoverAnchor === anchorBtn) {
+      closeSelectorPopover();
+      return;
+    }
+    closeSelectorPopover();
+
+    var detected = typeof detectExportItems === 'function' ? detectExportItems(document) : { items: [], byKind: {} };
+    var byKind = detected.byKind || {};
+
+    var popover = document.createElement('div');
+    popover.setAttribute('data-gemini-md-exporter', 'selector-popover');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Select items to copy or export');
+    popover.className = 'gdr-md-popover';
+    applyThemeClass(popover);
+
+    var header = document.createElement('div');
+    header.className = 'gdr-md-popover-title';
+    header.textContent = 'Include in copy & export';
+    popover.appendChild(header);
+
+    var itemDefs = [
+      { kind: 'report', settingKey: 'includeReport', label: 'Report' },
+      { kind: 'research-plan', settingKey: 'includeResearchPlan', label: 'Research plan' },
+      { kind: 'prompt', settingKey: 'includePrompt', label: 'Prompt' }
+    ];
+
+    var localState = {
+      includeReport: currentSettings.includeReport !== false,
+      includeResearchPlan: !!currentSettings.includeResearchPlan,
+      includePrompt: !!currentSettings.includePrompt
+    };
+
+    var checkboxesByKey = {};
+    var hintEl = document.createElement('div');
+    hintEl.className = 'gdr-md-popover-hint gdr-md-hidden';
+    hintEl.textContent = 'Select at least one item';
+
+    var popCopyBtn = document.createElement('button');
+    var popExportBtn = document.createElement('button');
+
+    function updatePopoverActionState() {
+      var anyCheckedAvailable = itemDefs.some(function (d) {
+        var found = byKind[d.kind];
+        return !!(found && found.available && found.isReady !== false && localState[d.settingKey]);
+      });
+      popCopyBtn.disabled = !anyCheckedAvailable;
+      popExportBtn.disabled = !anyCheckedAvailable;
+      hintEl.classList.toggle('gdr-md-hidden', anyCheckedAvailable);
+    }
+
+    itemDefs.forEach(function (def) {
+      var info = byKind[def.kind] || null;
+      var available = !!(info && info.available && info.isReady !== false);
+
+      var row = document.createElement('label');
+      row.className = 'gdr-md-popover-item' + (available ? '' : ' gdr-md-popover-item-disabled');
+
+      var cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = available && !!localState[def.settingKey];
+      cb.disabled = !available;
+      cb.dataset.settingKey = def.settingKey;
+      checkboxesByKey[def.settingKey] = cb;
+
+      cb.addEventListener('change', function () {
+        localState[def.settingKey] = cb.checked;
+        updatePopoverActionState();
+        if (localState.includeReport || localState.includeResearchPlan || localState.includePrompt) {
+          persistPopoverSettings({
+            includeReport: localState.includeReport,
+            includeResearchPlan: localState.includeResearchPlan,
+            includePrompt: localState.includePrompt
+          });
+        }
+      });
+
+      var nameSpan = document.createElement('span');
+      nameSpan.className = 'gdr-md-popover-item-label';
+      nameSpan.textContent = def.label;
+
+      var metaSpan = document.createElement('span');
+      metaSpan.className = 'gdr-md-popover-item-meta';
+      if (available) {
+        metaSpan.textContent = (info.wordCount || 0).toLocaleString() + 'w';
+      } else {
+        metaSpan.textContent = (info && info.isGenerating) ? 'Generating' : 'Not found';
+      }
+
+      row.appendChild(cb);
+      row.appendChild(nameSpan);
+      row.appendChild(metaSpan);
+      popover.appendChild(row);
+    });
+
+    var div1 = document.createElement('div');
+    div1.className = 'gdr-md-popover-divider';
+    popover.appendChild(div1);
+
+    var imgRow = document.createElement('label');
+    imgRow.className = 'gdr-md-popover-item';
+    var imgCb = document.createElement('input');
+    imgCb.type = 'checkbox';
+    imgCb.checked = currentSettings.imageMode !== 'exclude';
+    imgCb.dataset.settingKey = 'includeImages';
+    imgCb.addEventListener('change', function () {
+      var nextMode = imgCb.checked ? (lastActiveImageMode || 'embed') : 'exclude';
+      persistPopoverSettings({ imageMode: nextMode });
+    });
+    var imgLabel = document.createElement('span');
+    imgLabel.className = 'gdr-md-popover-item-label';
+    imgLabel.textContent = 'Include images';
+    imgRow.appendChild(imgCb);
+    imgRow.appendChild(imgLabel);
+    popover.appendChild(imgRow);
+
+    popover.appendChild(hintEl);
+
+    var div2 = document.createElement('div');
+    div2.className = 'gdr-md-popover-divider';
+    popover.appendChild(div2);
+
+    var actions = document.createElement('div');
+    actions.className = 'gdr-md-popover-actions';
+
+    popCopyBtn.type = 'button';
+    popCopyBtn.className = 'gdr-md-popover-action';
+    popCopyBtn.innerHTML = COPY_ICON_SVG + '<span>Copy</span>';
+    popCopyBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var chosen = Object.assign({}, localState);
+      closeSelectorPopover();
+      performExport(candidateId, 'copy', null, chosen);
+    });
+
+    popExportBtn.type = 'button';
+    popExportBtn.className = 'gdr-md-popover-action gdr-md-popover-action-primary';
+    popExportBtn.innerHTML = DOWNLOAD_ICON_SVG + '<span>Export .md</span>';
+    popExportBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      var chosen = Object.assign({}, localState);
+      closeSelectorPopover();
+      performExport(candidateId, 'download', null, chosen);
+    });
+
+    actions.appendChild(popCopyBtn);
+    actions.appendChild(popExportBtn);
+    popover.appendChild(actions);
+
+    popover.addEventListener('click', function (e) {
+      e.stopPropagation();
+    });
+
+    updatePopoverActionState();
+    document.body.appendChild(popover);
+    activePopover = popover;
+    activePopoverAnchor = anchorBtn;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+    positionPopover(popover, anchorBtn, openUpward);
+  }
+
+  function syncOpenPopoverCheckboxes() {
+    if (!activePopover) return;
+    applyThemeClass(activePopover);
+    var map = {
+      includeReport: currentSettings.includeReport !== false,
+      includeResearchPlan: !!currentSettings.includeResearchPlan,
+      includePrompt: !!currentSettings.includePrompt,
+      includeImages: currentSettings.imageMode !== 'exclude'
+    };
+    var inputs = activePopover.querySelectorAll('input[type="checkbox"]');
+    for (var i = 0; i < inputs.length; i++) {
+      var key = inputs[i].dataset.settingKey;
+      if (key && !inputs[i].disabled && Object.prototype.hasOwnProperty.call(map, key)) {
+        inputs[i].checked = map[key];
+      }
+    }
+  }
+
+  function updatePanelStability(cand) {
+    if (!panelStabilityMap || !cand || !cand.panelEl) return true;
+    var now = Date.now();
+    var textLen = (cand.contentEl && cand.contentEl.textContent ? cand.contentEl.textContent.length : 0) + (cand.wordCount || 0);
+    var prev = panelStabilityMap.get(cand.panelEl);
+    if (!prev) {
+      panelStabilityMap.set(cand.panelEl, {
+        len: textLen,
+        lastChangedAt: now,
+        growing: false
+      });
+      return true;
+    }
+    if (textLen !== prev.len) {
+      prev.len = textLen;
+      prev.lastChangedAt = now;
+      prev.growing = true;
+    }
+    if (prev.growing) {
+      var elapsed = now - prev.lastChangedAt;
+      if (elapsed < STREAM_SETTLE_MS) {
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(syncUI, STREAM_SETTLE_MS - elapsed + 100);
+        return false;
+      }
+      prev.growing = false;
+    }
+    return true;
+  }
+
+  function isCandidateReadyForInPageUi(cand) {
+    if (!cand || !cand.panelEl) return false;
+    if (cand.isReady !== true || cand.isGenerating) return false;
+    return updatePanelStability(cand);
+  }
+
   function removeInPageControls() {
-    var nodes = document.querySelectorAll('[data-gemini-md-exporter="toolbar-group"], [data-gemini-md-exporter="floating-pill"], [data-gemini-md-exporter="menu-item"]');
+    closeSelectorPopover();
+    var nodes = document.querySelectorAll('[data-gemini-md-exporter="toolbar-group"], [data-gemini-md-exporter="floating-pill"], [data-gemini-md-exporter="menu-item"], [data-gemini-md-exporter="selector-popover"]');
     for (var i = 0; i < nodes.length; i++) {
       nodes[i].remove();
     }
@@ -949,7 +1237,10 @@
 
   function syncToolbarControls(candidates) {
     var panelCandidates = candidates.filter(function (c) {
-      return c.panelEl && (c.kind === 'deep-research-panel' || c.kind === 'canvas-panel' || c.kind === 'export-heuristic');
+      return (
+        (c.kind === 'deep-research-panel' || c.kind === 'canvas-panel' || c.kind === 'export-heuristic') &&
+        isCandidateReadyForInPageUi(c)
+      );
     });
 
     var existingGroups = Array.from(document.querySelectorAll('[data-gemini-md-exporter="toolbar-group"]'));
@@ -957,6 +1248,9 @@
       var grp = existingGroups[g];
       var stillValid = panelCandidates.some(function (c) { return c.panelEl && c.panelEl.contains(grp); });
       if (!stillValid) {
+        if (activePopoverAnchor && grp.contains(activePopoverAnchor)) {
+          closeSelectorPopover();
+        }
         grp.remove();
       } else {
         applyThemeClass(grp);
@@ -991,6 +1285,7 @@
         return function (e) {
           e.preventDefault();
           e.stopPropagation();
+          closeSelectorPopover();
           performExport(cid, 'download', btn, null);
         };
       })(cand.id, exportBtn));
@@ -998,19 +1293,37 @@
       var copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'gdr-md-btn gdr-md-copy-btn';
-      copyBtn.title = 'Copy report as Markdown';
-      copyBtn.setAttribute('aria-label', 'Copy report as Markdown');
+      copyBtn.title = 'Copy as Markdown';
+      copyBtn.setAttribute('aria-label', 'Copy as Markdown');
       copyBtn.innerHTML = COPY_ICON_SVG;
       copyBtn.addEventListener('click', (function (cid, btn) {
         return function (e) {
           e.preventDefault();
           e.stopPropagation();
+          closeSelectorPopover();
           performExport(cid, 'copy', btn, null);
         };
       })(cand.id, copyBtn));
 
+      var menuBtn = document.createElement('button');
+      menuBtn.type = 'button';
+      menuBtn.className = 'gdr-md-btn gdr-md-dropdown-btn';
+      menuBtn.title = 'Choose items (Report, Research Plan, Prompt) & images';
+      menuBtn.setAttribute('aria-label', 'Choose items and image options');
+      menuBtn.setAttribute('aria-haspopup', 'dialog');
+      menuBtn.setAttribute('aria-expanded', 'false');
+      menuBtn.innerHTML = CHEVRON_DOWN_SVG;
+      menuBtn.addEventListener('click', (function (cid, btn) {
+        return function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleSelectorPopover(btn, cid, false);
+        };
+      })(cand.id, menuBtn));
+
       group.appendChild(exportBtn);
       group.appendChild(copyBtn);
+      group.appendChild(menuBtn);
       toolbar.insertBefore(group, toolbar.firstChild);
       hasVisibleToolbarButton = true;
     }
@@ -1030,7 +1343,16 @@
     }
   }
 
-  function syncExportMenu() {
+  function syncExportMenu(candidates) {
+    var hasReadyCandidate = (candidates || []).some(function (c) {
+      return c && c.isReady === true && !c.isGenerating;
+    });
+    if (!hasReadyCandidate) {
+      var staleItems = document.querySelectorAll('[data-gemini-md-exporter="menu-item"]');
+      for (var s = 0; s < staleItems.length; s++) staleItems[s].remove();
+      return;
+    }
+
     var menus = Array.from(document.querySelectorAll('.cdk-overlay-container [role="menu"], .cdk-overlay-container .mat-mdc-menu-content, [role="menu"]'));
     for (var i = 0; i < menus.length; i++) {
       var menu = menus[i];
@@ -1071,12 +1393,17 @@
 
   function syncFloatingPill(candidates, hasVisibleToolbarButton) {
     var existing = document.querySelector('[data-gemini-md-exporter="floating-pill"]');
-    var hasHighMedPanel = candidates.some(function (c) {
-      return c.confidence === 'high' || c.confidence === 'medium';
+    var readyHighMed = candidates.filter(function (c) {
+      return (c.confidence === 'high' || c.confidence === 'medium') && isCandidateReadyForInPageUi(c);
     });
 
-    if (pillDismissed || hasVisibleToolbarButton || !hasHighMedPanel) {
-      if (existing) existing.remove();
+    if (pillDismissed || hasVisibleToolbarButton || readyHighMed.length === 0) {
+      if (existing) {
+        if (activePopoverAnchor && existing.contains(activePopoverAnchor)) {
+          closeSelectorPopover();
+        }
+        existing.remove();
+      }
       return;
     }
 
@@ -1085,7 +1412,7 @@
       return;
     }
 
-    var top = candidates[0];
+    var top = readyHighMed[0];
     var pill = document.createElement('div');
     pill.setAttribute('data-gemini-md-exporter', 'floating-pill');
     applyThemeClass(pill);
@@ -1095,16 +1422,32 @@
     dlBtn.className = 'gdr-md-btn gdr-md-primary-pill';
     dlBtn.innerHTML = DOWNLOAD_ICON_SVG + '<span>Export .md</span>';
     dlBtn.addEventListener('click', function () {
+      closeSelectorPopover();
       performExport(top.id, 'download', dlBtn, null);
     });
 
     var cpBtn = document.createElement('button');
     cpBtn.type = 'button';
     cpBtn.className = 'gdr-md-btn gdr-md-copy-btn';
-    cpBtn.title = 'Copy report as Markdown';
+    cpBtn.title = 'Copy as Markdown';
     cpBtn.innerHTML = COPY_ICON_SVG;
     cpBtn.addEventListener('click', function () {
+      closeSelectorPopover();
       performExport(top.id, 'copy', cpBtn, null);
+    });
+
+    var optBtn = document.createElement('button');
+    optBtn.type = 'button';
+    optBtn.className = 'gdr-md-btn gdr-md-dropdown-btn';
+    optBtn.title = 'Choose items (Report, Research Plan, Prompt) & images';
+    optBtn.setAttribute('aria-label', 'Choose items and image options');
+    optBtn.setAttribute('aria-haspopup', 'dialog');
+    optBtn.setAttribute('aria-expanded', 'false');
+    optBtn.innerHTML = CHEVRON_DOWN_SVG;
+    optBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleSelectorPopover(optBtn, top.id, true);
     });
 
     var closeBtn = document.createElement('button');
@@ -1114,12 +1457,14 @@
     closeBtn.setAttribute('aria-label', 'Dismiss export pill');
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', function () {
+      closeSelectorPopover();
       pillDismissed = true;
       pill.remove();
     });
 
     pill.appendChild(dlBtn);
     pill.appendChild(cpBtn);
+    pill.appendChild(optBtn);
     pill.appendChild(closeBtn);
     document.body.appendChild(pill);
   }
@@ -1132,7 +1477,7 @@
     }
     var candidates = detectCandidates(document);
     var hasToolbar = syncToolbarControls(candidates);
-    syncExportMenu();
+    syncExportMenu(candidates);
     syncFloatingPill(candidates, hasToolbar);
   }
 
@@ -1150,8 +1495,27 @@
       title: c.title,
       displayTitle: c.displayTitle || c.title,
       wordCount: c.wordCount,
-      sourceCount: c.sourceCount
+      sourceCount: c.sourceCount,
+      isReady: c.isReady !== false,
+      isGenerating: !!c.isGenerating,
+      isResearchPlan: !!c.isResearchPlan
     };
+  }
+
+  function serializeExportItems(items) {
+    return (items || []).map(function (it) {
+      return {
+        id: it.id,
+        kind: it.kind,
+        label: it.label,
+        available: !!it.available,
+        wordCount: Number(it.wordCount) || 0,
+        snippet: it.snippet || '',
+        isReady: it.isReady !== false,
+        isGenerating: !!it.isGenerating,
+        candidateId: it.candidateId || null
+      };
+    });
   }
 
   function serializeExtractionForMessage(res) {
@@ -1186,9 +1550,13 @@
       if (msg.type === 'GET_STATUS') {
         try {
           var candidates = detectCandidates(document);
+          var detected = typeof detectExportItems === 'function' ? detectExportItems(document, candidates) : { items: [] };
+          var isGenerating = candidates.some(function (c) { return c.isGenerating && !c.isReady; });
           sendResponse({
             ok: true,
             candidates: candidates.map(serializeCandidate),
+            availableItems: serializeExportItems(detected.items),
+            isGenerating: isGenerating,
             needsOpenHint: !!candidates.needsOpenHint,
             url: location.href,
             pageTitle: document.title
@@ -1237,22 +1605,74 @@
     chrome.storage.onChanged.addListener(function (changes, areaName) {
       if (areaName === 'local' && changes[STORAGE_KEY]) {
         currentSettings = Object.assign({}, DEFAULT_SETTINGS, changes[STORAGE_KEY].newValue || {});
+        if (currentSettings.imageMode && currentSettings.imageMode !== 'exclude') {
+          lastActiveImageMode = currentSettings.imageMode;
+        }
+        syncOpenPopoverCheckboxes();
         scheduleSync();
       }
     });
   }
 
+  function isExtensionNode(node) {
+    if (!node) return false;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    return !!(el && el.closest && el.closest('[data-gemini-md-exporter]'));
+  }
+
+  function isOnlyExtensionMutations(mutations) {
+    if (!mutations || mutations.length === 0) return false;
+    for (var i = 0; i < mutations.length; i++) {
+      var m = mutations[i];
+      if (!isExtensionNode(m.target)) {
+        if (m.type === 'childList') {
+          var touched = Array.from(m.addedNodes || []).concat(Array.from(m.removedNodes || []));
+          if (touched.length > 0 && touched.every(isExtensionNode)) {
+            continue;
+          }
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
   function init() {
     loadSettings().then(function (settings) {
       currentSettings = settings;
+      if (currentSettings.imageMode && currentSettings.imageMode !== 'exclude') {
+        lastActiveImageMode = currentSettings.imageMode;
+      }
       syncUI();
     });
 
     if (document.body && typeof MutationObserver === 'function') {
-      var observer = new MutationObserver(scheduleSync);
-      observer.observe(document.body, { childList: true, subtree: true });
+      var observer = new MutationObserver(function (mutations) {
+        if (isOnlyExtensionMutations(mutations)) return;
+        scheduleSync();
+      });
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['disabled', 'aria-disabled', 'aria-busy', 'hidden', 'style', 'class']
+      });
     }
-    window.addEventListener('popstate', scheduleSync);
+    window.addEventListener('popstate', function () {
+      closeSelectorPopover();
+      scheduleSync();
+    });
+    document.addEventListener('click', function (e) {
+      if (activePopover && !activePopover.contains(e.target) && (!activePopoverAnchor || !activePopoverAnchor.contains(e.target))) {
+        closeSelectorPopover();
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && activePopover) {
+        closeSelectorPopover();
+      }
+    });
   }
 
   if (document.readyState === 'loading') {

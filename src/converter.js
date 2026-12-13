@@ -26,6 +26,7 @@
     'NOSCRIPT',
     'TEMPLATE',
     'MAT-ICON',
+    'GEM-ICON',
     'MAT-RIPPLE',
     'MAT-SPINNER',
     'MAT-PROGRESS-BAR',
@@ -620,7 +621,7 @@
     }).join(' ');
   }
 
-  function shouldSkipElement(el, skipElements) {
+  function shouldSkipElement(el, skipElements, allowHiddenFromMessageActions) {
     if (!el || el.nodeType !== ELEMENT_NODE) return false;
     if (skipElements && skipElements.has(el)) return true;
     if (isExtensionUi(el)) return true;
@@ -641,6 +642,9 @@
     if (cls) {
       if (cls.indexOf('copy-button') !== -1) return true;
       for (var i = 0; i < SKIP_CLASSES.length; i++) {
+        if (allowHiddenFromMessageActions && SKIP_CLASSES[i] === 'hide-from-message-actions') {
+          continue;
+        }
         if (hasClass(el, SKIP_CLASSES[i])) return true;
       }
     }
@@ -963,7 +967,7 @@
     for (var i = 0; i < children.length; i++) {
       var child = children[i];
       if (getTag(child) !== 'LI') continue;
-      if (shouldSkipElement(child, ctx.skipElements)) continue;
+      if (shouldSkipElement(child, ctx.skipElements, ctx.allowHiddenFromMessageActions)) continue;
       var marker = ordered ? (counter + '. ') : '- ';
       if (ordered) counter++;
       items.push(convertListItem(child, marker, ctx));
@@ -1041,10 +1045,72 @@
     return emitImageMarkdown(info, ctx);
   }
 
+  var SVG_STYLE_PROPS = [
+    'fill',
+    'fill-opacity',
+    'fill-rule',
+    'stroke',
+    'stroke-width',
+    'stroke-opacity',
+    'stroke-dasharray',
+    'stroke-linecap',
+    'stroke-linejoin',
+    'opacity',
+    'font-family',
+    'font-size',
+    'font-weight',
+    'font-style',
+    'text-anchor',
+    'dominant-baseline',
+    'color',
+    'stop-color',
+    'stop-opacity'
+  ];
+
+  var UNSAFE_SVG_TAGS = new Set(['SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'APPLET']);
+
+  function sanitizeSvgMarkupString(markup) {
+    return String(markup || '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<script\b[^>]*\/>/gi, '')
+      .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+(?:xlink:)?href\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi, '');
+  }
+
+  function normalizeSvgDataUrl(rawUrl) {
+    var s = String(rawUrl || '').trim();
+    if (!/^data:image\/svg\+xml/i.test(s)) return s;
+    var commaIdx = s.indexOf(',');
+    if (commaIdx === -1) return s;
+    var header = s.slice(0, commaIdx);
+    var payload = s.slice(commaIdx + 1);
+
+    if (/;base64$/i.test(header)) {
+      return s;
+    }
+
+    var decoded = payload;
+    try {
+      decoded = decodeURIComponent(payload);
+    } catch (_err) {
+      decoded = payload;
+    }
+    var cleaned = sanitizeSvgMarkupString(decoded).trim();
+    if (!cleaned) return '';
+    if (!/\sxmlns=/.test(cleaned.slice(0, cleaned.indexOf('>') + 1))) {
+      cleaned = cleaned.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    return 'data:image/svg+xml;base64,' + utf8ToBase64(cleaned);
+  }
+
   function convertImage(el, ctx) {
     if (!isContentImg(el)) return '';
     var rawSrc = resolveImgSrc(el);
     var src = /^data:/i.test(rawSrc) || /^blob:/i.test(rawSrc) ? rawSrc : unwrapGoogleRedirect(rawSrc);
+    if (/^data:image\/svg\+xml/i.test(src)) {
+      src = normalizeSvgDataUrl(src);
+      if (!src) return '';
+    }
     var dataUrl = /^data:image\//i.test(src) ? src : null;
     return registerAndEmitMedia({
       kind: 'img',
@@ -1064,10 +1130,12 @@
     if (source) {
       var best = parseBestSrcset(source.getAttribute('srcset'));
       if (best && !isFaviconUrl(best)) {
+        var resolvedBest = /^data:image\/svg\+xml/i.test(best) ? normalizeSvgDataUrl(best) : unwrapGoogleRedirect(best);
+        if (!resolvedBest) return '';
         return registerAndEmitMedia({
           kind: 'img',
-          src: unwrapGoogleRedirect(best),
-          dataUrl: /^data:image\//i.test(best) ? best : null,
+          src: resolvedBest,
+          dataUrl: /^data:image\//i.test(resolvedBest) ? resolvedBest : null,
           alt: resolveAltText(el),
           element: el
         }, ctx);
@@ -1136,21 +1204,122 @@
     return '<' + tag + attrs + '>' + inner + '</' + tag + '>';
   }
 
+  function sanitizeAndInlineSvgClone(origNode, cloneNode, getCs) {
+    if (!cloneNode || cloneNode.nodeType !== ELEMENT_NODE) return;
+
+    var attrs = cloneNode.attributes ? Array.from(cloneNode.attributes) : [];
+    for (var i = 0; i < attrs.length; i++) {
+      var name = String(attrs[i].name || '');
+      var lower = name.toLowerCase();
+      var val = String(attrs[i].value || '').trim();
+      if (lower.indexOf('on') === 0) {
+        if (cloneNode.removeAttribute) cloneNode.removeAttribute(name);
+      } else if ((lower === 'href' || lower === 'xlink:href') && /^(?:javascript|vbscript):/i.test(val)) {
+        if (cloneNode.removeAttribute) cloneNode.removeAttribute(name);
+      }
+    }
+
+    if (getCs && origNode && origNode.nodeType === ELEMENT_NODE) {
+      try {
+        var cs = getCs(origNode);
+        if (cs && typeof cs.getPropertyValue === 'function') {
+          var existingStyle = cloneNode.getAttribute ? (cloneNode.getAttribute('style') || '') : '';
+          var styleParts = existingStyle ? [existingStyle.replace(/;+$/, '')] : [];
+          for (var p = 0; p < SVG_STYLE_PROPS.length; p++) {
+            var prop = SVG_STYLE_PROPS[p];
+            var pVal = cs.getPropertyValue(prop);
+            if (!pVal) continue;
+            if (existingStyle && new RegExp('(?:^|;)\\s*' + prop + '\\s*:', 'i').test(existingStyle)) continue;
+            styleParts.push(prop + ':' + pVal);
+          }
+          if (styleParts.length > 0 && cloneNode.setAttribute) {
+            cloneNode.setAttribute('style', styleParts.join(';'));
+          }
+        }
+      } catch (_err) {
+        // Ignore computed style failures
+      }
+    }
+
+    var origKids = origNode ? Array.from(origNode.childNodes || []) : [];
+    var cloneKids = Array.from(cloneNode.childNodes || []);
+    for (var k = cloneKids.length - 1; k >= 0; k--) {
+      var cChild = cloneKids[k];
+      if (cChild.nodeType === ELEMENT_NODE && UNSAFE_SVG_TAGS.has(getTag(cChild))) {
+        if (cloneNode.removeChild) cloneNode.removeChild(cChild);
+        continue;
+      }
+      var oChild = origKids[k] || null;
+      if (cChild.nodeType === ELEMENT_NODE) {
+        sanitizeAndInlineSvgClone(oChild, cChild, getCs);
+      }
+    }
+  }
+
   function serializeSvgElement(el) {
+    var target = el;
+    if (el && typeof el.cloneNode === 'function') {
+      try {
+        target = el.cloneNode(true);
+        var view = el.ownerDocument && el.ownerDocument.defaultView;
+        var getCs = (view && typeof view.getComputedStyle === 'function') ? view.getComputedStyle.bind(view) : null;
+        if (getCs) {
+          try {
+            var probeCs = getCs(el);
+            if (!probeCs || typeof probeCs.getPropertyValue !== 'function') {
+              getCs = null;
+            }
+          } catch (_e) {
+            getCs = null;
+          }
+        }
+        sanitizeAndInlineSvgClone(el, target, getCs);
+
+        if (target.setAttribute) {
+          if (!target.getAttribute('xmlns')) {
+            target.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+          }
+          var curW = target.getAttribute('width');
+          var curH = target.getAttribute('height');
+          var needsW = !curW || /%$/.test(String(curW).trim());
+          var needsH = !curH || /%$/.test(String(curH).trim());
+          if ((needsW || needsH) && typeof el.getBoundingClientRect === 'function') {
+            try {
+              var rect = el.getBoundingClientRect();
+              if (rect && rect.width > 0 && rect.height > 0) {
+                var rw = Math.round(rect.width);
+                var rh = Math.round(rect.height);
+                if (needsW) target.setAttribute('width', String(rw));
+                if (needsH) target.setAttribute('height', String(rh));
+                if (!target.getAttribute('viewBox') && !target.getAttribute('viewbox')) {
+                  target.setAttribute('viewBox', '0 0 ' + rw + ' ' + rh);
+                }
+              }
+            } catch (_rectErr) {
+              // Ignore
+            }
+          }
+        }
+      } catch (_cloneErr) {
+        target = el;
+      }
+    }
+
     var raw = '';
     if (typeof XMLSerializer === 'function') {
       try {
-        raw = new XMLSerializer().serializeToString(el);
+        raw = new XMLSerializer().serializeToString(target);
       } catch (_err) {
         raw = '';
       }
     }
-    if (!raw && typeof el.outerHTML === 'string' && el.outerHTML.trim()) {
-      raw = el.outerHTML;
+    if (!raw && typeof target.outerHTML === 'string' && target.outerHTML.trim()) {
+      raw = target.outerHTML;
     }
     if (!raw) {
-      raw = serializeElementMarkup(el);
+      raw = serializeElementMarkup(target);
     }
+    raw = sanitizeSvgMarkupString(raw);
     if (raw && !/\sxmlns=/.test(raw.slice(0, raw.indexOf('>') + 1))) {
       raw = raw.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
     }
@@ -1328,6 +1497,9 @@
     }
 
     if (!label) {
+      if (ctx.imageMode === 'exclude' && el.querySelector && el.querySelector('img, picture, canvas, svg')) {
+        return '';
+      }
       label = (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) || unwrapped;
     }
     var safeLabel = label.replace(/\]/g, '\\]');
@@ -1344,12 +1516,61 @@
     return parts.join('');
   }
 
+  function formatPlanStepDescriptionText(raw) {
+    var lines = String(raw || '').replace(/\r\n?/g, '\n').split('\n');
+    var out = [];
+    var prevKind = 'empty';
+
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].replace(/[ \t]+$/, '');
+      if (!line.trim()) {
+        if (out.length > 0 && out[out.length - 1] !== '') {
+          out.push('');
+        }
+        prevKind = 'empty';
+        continue;
+      }
+
+      var indentMatch = line.match(/^([ \t]*)/);
+      var rawIndent = indentMatch ? indentMatch[1].replace(/\t/g, '  ').length : 0;
+      var content = line.slice(indentMatch ? indentMatch[1].length : 0).replace(/[ \t]{2,}/g, ' ').trim();
+
+      var isParenItem = /^\((?:\d+|[a-zA-Z]{1,3}|[ivxlcdmIVXLCDM]+)\)\s+/.test(content);
+      var isMdListItem = /^(?:[-*+]|\d+[.)])\s+/.test(content);
+
+      if (isParenItem || isMdListItem) {
+        var depth = rawIndent === 0 ? 0 : Math.min(3, Math.ceil(rawIndent / 3));
+        var prefix = '  '.repeat(depth);
+        var formatted = isParenItem ? (prefix + '- ' + content) : (prefix + content);
+        if (prevKind === 'text' && out.length > 0 && out[out.length - 1] !== '') {
+          out.push('');
+        }
+        out.push(formatted);
+        prevKind = 'list';
+      } else {
+        if (prevKind === 'list' && out.length > 0 && out[out.length - 1] !== '') {
+          out.push('');
+        } else if (prevKind === 'text' && out.length > 0) {
+          out[out.length - 1] = out[out.length - 1] + '  ';
+        }
+        out.push(content);
+        prevKind = 'text';
+      }
+    }
+
+    var joined = out.join('\n').trim();
+    return joined ? '\n\n' + joined + '\n\n' : '';
+  }
+
   function convertNode(node, ctx) {
     if (!node) return '';
 
     if (node.nodeType === TEXT_NODE) {
       var text = node.textContent || '';
       if (ctx.inPre) return text;
+      if (ctx.preserveLineBreaks) {
+        return text.replace(/\r\n?/g, '\n');
+      }
       return text.replace(/[\r\n\t ]+/g, ' ');
     }
 
@@ -1370,7 +1591,7 @@
     }
 
     // 3. Rescue images/charts wrapped inside <button> or [aria-hidden="true"] without leaking button labels
-    if (!isHiddenByStyleOrAttr(node) && !isExtensionUi(node) && !(ctx.skipElements && ctx.skipElements.has(node))) {
+    if (ctx.imageMode !== 'exclude' && !isHiddenByStyleOrAttr(node) && !isExtensionUi(node) && !(ctx.skipElements && ctx.skipElements.has(node))) {
       var tagPre = getTag(node);
       var ariaHiddenPre = node.getAttribute && String(node.getAttribute('aria-hidden') || '').toLowerCase() === 'true';
       if ((tagPre === 'BUTTON' || ariaHiddenPre) && hasContentMedia(node)) {
@@ -1379,42 +1600,70 @@
     }
 
     // 4. Skip noise / hidden UI chrome
-    if (shouldSkipElement(node, ctx.skipElements)) {
+    if (shouldSkipElement(node, ctx.skipElements, ctx.allowHiddenFromMessageActions)) {
       return '';
     }
 
     var tag = getTag(node);
 
     // 5. Media elements (images, pictures, canvases, diagrams, preview iframes, CSS background media)
-    if (tag === 'WEB-PREVIEW') {
-      return convertWebPreview(node, ctx);
-    }
-    if (tag === 'IFRAME') {
-      return convertIframe(node, ctx);
-    }
-    if (tag === 'IMG') {
-      return convertImage(node, ctx);
-    }
-    if (tag === 'PICTURE') {
-      return convertPicture(node, ctx);
-    }
-    if (tag === 'CANVAS') {
-      return convertCanvas(node, ctx);
-    }
-    if (tag === 'SVG') {
-      return convertSvg(node, ctx);
-    }
+    if (ctx.imageMode === 'exclude') {
+      if (
+        tag === 'WEB-PREVIEW' ||
+        tag === 'IFRAME' ||
+        tag === 'IMG' ||
+        tag === 'PICTURE' ||
+        tag === 'CANVAS' ||
+        tag === 'SVG' ||
+        tag === 'SINGLE-IMAGE' ||
+        tag === 'GENERATED-IMAGE'
+      ) {
+        return '';
+      }
+      if (
+        tag === 'FIGURE' &&
+        node.querySelector &&
+        node.querySelector('img, picture, canvas, svg, iframe, web-preview, single-image, generated-image') &&
+        !node.querySelector('table, table-block, pre, code-block, blockquote, ul, ol')
+      ) {
+        return '';
+      }
+    } else {
+      if (tag === 'WEB-PREVIEW') {
+        return convertWebPreview(node, ctx);
+      }
+      if (tag === 'IFRAME') {
+        return convertIframe(node, ctx);
+      }
+      if (tag === 'IMG') {
+        return convertImage(node, ctx);
+      }
+      if (tag === 'PICTURE') {
+        return convertPicture(node, ctx);
+      }
+      if (tag === 'CANVAS') {
+        return convertCanvas(node, ctx);
+      }
+      if (tag === 'SVG') {
+        return convertSvg(node, ctx);
+      }
 
-    var bgUrl = extractBgImageUrl(node);
-    if (bgUrl) {
-      var unwrappedBg = /^data:|^blob:/i.test(bgUrl) ? bgUrl : unwrapGoogleRedirect(bgUrl);
-      return registerAndEmitMedia({
-        kind: 'bg',
-        src: unwrappedBg,
-        dataUrl: /^data:image\//i.test(unwrappedBg) ? unwrappedBg : null,
-        alt: resolveAltText(node),
-        element: node
-      }, ctx);
+      var bgUrl = extractBgImageUrl(node);
+      if (bgUrl) {
+        var unwrappedBg = /^data:|^blob:/i.test(bgUrl) ? bgUrl : unwrapGoogleRedirect(bgUrl);
+        if (/^data:image\/svg\+xml/i.test(unwrappedBg)) {
+          unwrappedBg = normalizeSvgDataUrl(unwrappedBg);
+        }
+        if (unwrappedBg) {
+          return registerAndEmitMedia({
+            kind: 'bg',
+            src: unwrappedBg,
+            dataUrl: /^data:image\//i.test(unwrappedBg) ? unwrappedBg : null,
+            alt: resolveAltText(node),
+            element: node
+          }, ctx);
+        }
+      }
     }
 
     // 6. Code blocks
@@ -1438,6 +1687,19 @@
       if (!hText) return '';
       if (ctx.inTableCell) return '**' + hText + '**';
       return '\n\n' + '#'.repeat(level) + ' ' + hText + '\n\n';
+    }
+    var roleAttr = node.getAttribute ? (node.getAttribute('role') || '').toLowerCase().trim() : '';
+    if (roleAttr === 'heading') {
+      var ariaLevelRaw = node.getAttribute ? parseInt(node.getAttribute('aria-level') || '3', 10) : 3;
+      var ariaLevel = isNaN(ariaLevelRaw) ? 3 : Math.min(6, Math.max(1, ariaLevelRaw));
+      var ariaHText = convertChildren(node, ctx)
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .replace(/\s+#+$/, '')
+        .trim();
+      if (!ariaHText) return '';
+      if (ctx.inTableCell) return '**' + ariaHText + '**';
+      return '\n\n' + '#'.repeat(ariaLevel) + ' ' + ariaHText + '\n\n';
     }
 
     // 9. Lists
@@ -1499,6 +1761,23 @@
         return (node.checked === true || node.hasAttribute('checked')) ? '[x] ' : '[ ] ';
       }
       return '';
+    }
+
+    // 13b. Research plan step titles & multi-line step descriptions
+    if (hasClass(node, 'research-step-title')) {
+      var stepTitle = convertChildren(node, ctx)
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim();
+      if (!stepTitle) return '';
+      return ctx.inTableCell ? '**' + stepTitle + '**' : '\n\n### ' + stepTitle + '\n\n';
+    }
+    if (
+      hasClass(node, 'research-step-description') &&
+      !(node.querySelector && node.querySelector('p, ul, ol, h1, h2, h3, h4, h5, h6, table, pre, blockquote'))
+    ) {
+      var planStepRaw = convertChildren(node, Object.assign({}, ctx, { preserveLineBreaks: true }));
+      return formatPlanStepDescriptionText(planStepRaw);
     }
 
     // 14. Paragraphs and generic block/inline containers
@@ -1590,6 +1869,8 @@
       sourceRegistry: opts.sourceRegistry || null,
       imageRegistry: opts.imageRegistry || null,
       skipElements: opts.skipElements || null,
+      allowHiddenFromMessageActions: !!opts.allowHiddenFromMessageActions,
+      preserveLineBreaks: false,
       inPre: false,
       inTableCell: false,
       inLink: false,

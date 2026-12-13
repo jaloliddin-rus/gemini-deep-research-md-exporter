@@ -7,9 +7,12 @@
   var DEFAULT_SETTINGS = Object.freeze({
     settingsVersion: SETTINGS_VERSION,
     citationStyle: 'inline',       // 'inline' | 'footnotes' | 'plain' | 'strip'
-    imageMode: 'embed',            // 'embed' | 'url'
+    imageMode: 'embed',            // 'embed' | 'url' | 'exclude'
     includeSources: true,          // Append ## Sources when sources exist & aren't already in body
     includeFrontmatter: false,     // Optional YAML frontmatter block
+    includePrompt: false,          // Include user prompt when available
+    includeResearchPlan: false,    // Include Deep Research plan when available
+    includeReport: true,           // Include the report body
     saveAs: true,                  // Default ON: always ask where to save
     showInPageButton: true         // Inject Export .md controls inside Gemini UI
   });
@@ -18,8 +21,15 @@
     var hasStored = raw && typeof raw === 'object';
     var obj = hasStored ? raw : {};
     var validStyles = { inline: true, footnotes: true, plain: true, strip: true };
-    var validImageModes = { embed: true, url: true };
+    var validImageModes = { embed: true, url: true, exclude: true };
     var isLegacyV1 = hasStored && (!obj.settingsVersion || obj.settingsVersion < SETTINGS_VERSION);
+
+    var includePrompt = typeof obj.includePrompt === 'boolean' ? obj.includePrompt : DEFAULT_SETTINGS.includePrompt;
+    var includeResearchPlan = typeof obj.includeResearchPlan === 'boolean' ? obj.includeResearchPlan : DEFAULT_SETTINGS.includeResearchPlan;
+    var includeReport = typeof obj.includeReport === 'boolean' ? obj.includeReport : DEFAULT_SETTINGS.includeReport;
+    if (!includePrompt && !includeResearchPlan && !includeReport) {
+      includeReport = true;
+    }
 
     return {
       settingsVersion: SETTINGS_VERSION,
@@ -29,6 +39,9 @@
         : (validImageModes[obj.imageMode] ? obj.imageMode : DEFAULT_SETTINGS.imageMode),
       includeSources: typeof obj.includeSources === 'boolean' ? obj.includeSources : DEFAULT_SETTINGS.includeSources,
       includeFrontmatter: typeof obj.includeFrontmatter === 'boolean' ? obj.includeFrontmatter : DEFAULT_SETTINGS.includeFrontmatter,
+      includePrompt: includePrompt,
+      includeResearchPlan: includeResearchPlan,
+      includeReport: includeReport,
       saveAs: isLegacyV1
         ? true
         : (typeof obj.saveAs === 'boolean' ? obj.saveAs : DEFAULT_SETTINGS.saveAs),

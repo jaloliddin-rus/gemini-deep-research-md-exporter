@@ -24,6 +24,11 @@
       <div id="reportTitle" class="report-title">Checking active Gemini tab...</div>
       <div id="statusMessage" class="status-message hidden"></div>
 
+      <div id="itemsSection" class="items-section hidden">
+        <div class="items-label">Include in copy &amp; export</div>
+        <div id="itemsList" class="items-list"></div>
+      </div>
+
       <div id="targetRow" class="target-row hidden">
         <label for="candidateSelect">Target</label>
         <select id="candidateSelect"></select>
@@ -61,8 +66,9 @@
       <label class="select-field">
         <span>Images &amp; charts</span>
         <select id="imageMode">
-          <option value="embed">Embed images (base64)</option>
+          <option value="embed">Embed images (keep original SVG)</option>
           <option value="url">Image links (URLs only)</option>
+          <option value="exclude">Exclude images</option>
         </select>
       </label>
 

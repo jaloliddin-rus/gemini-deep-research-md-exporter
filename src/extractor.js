@@ -16,6 +16,9 @@
     imageMode: 'embed',
     includeSources: true,
     includeFrontmatter: false,
+    includePrompt: false,
+    includeResearchPlan: false,
+    includeReport: true,
     saveAs: true,
     showInPageButton: true
   };
@@ -115,6 +118,7 @@
     'TOOLBAR',
     'BUTTON',
     'MAT-ICON',
+    'GEM-ICON',
     'DEEP-RESEARCH-SOURCE-LISTS',
     'SOURCES-LIST',
     'TABLE-FOOTER',
@@ -977,6 +981,275 @@
     return results;
   }
 
+  function isButtonDisabled(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.disabled === true) return true;
+    if (el.hasAttribute && el.hasAttribute('disabled')) return true;
+    if (el.getAttribute && String(el.getAttribute('aria-disabled') || '').toLowerCase() === 'true') {
+      return true;
+    }
+    var innerBtn = el.querySelector && getTag(el) !== 'BUTTON' ? el.querySelector('button') : null;
+    if (innerBtn) {
+      if (innerBtn.disabled === true) return true;
+      if (innerBtn.hasAttribute && innerBtn.hasAttribute('disabled')) return true;
+      if (innerBtn.getAttribute && String(innerBtn.getAttribute('aria-disabled') || '').toLowerCase() === 'true') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  var LOADING_CLASS_RE = /\b(streaming|generating|loading|in-progress|researching)\b/i;
+
+  function hasActiveLoadingIndicator(panelEl, contentEl) {
+    var roots = [panelEl, contentEl].filter(Boolean);
+    for (var r = 0; r < roots.length; r++) {
+      var node = roots[r];
+      if (!node || node.nodeType !== 1) continue;
+      if (node.getAttribute && String(node.getAttribute('aria-busy') || '').toLowerCase() === 'true') {
+        return true;
+      }
+      var cls = typeof node.className === 'string' ? node.className : '';
+      if (cls && LOADING_CLASS_RE.test(cls)) {
+        return true;
+      }
+    }
+
+    var scope = panelEl || contentEl;
+    if (!scope || !scope.querySelectorAll) return false;
+    var indicators = Array.from(scope.querySelectorAll(
+      'mat-progress-bar, mat-spinner, mat-progress-spinner, [role="progressbar"], [aria-busy="true"], ' +
+      'deep-research-progress, research-progress, .loading-indicator, .progress-bar, .shimmer, .skeleton, ' +
+      '.streaming-indicator, .generating'
+    ));
+    for (var i = 0; i < indicators.length; i++) {
+      var ind = indicators[i];
+      if (!isElementVisible(ind)) continue;
+      if (ind.getAttribute && ind.getAttribute('data-gemini-md-exporter')) continue;
+      return true;
+    }
+    return false;
+  }
+
+  var EXPORT_ICON_NAMES = new Set(['share', 'ios_share', 'download', 'docs', 'export_notes']);
+
+  function inspectPanelToolbarExportState(panelEl) {
+    var result = {
+      hasExportControl: false,
+      hasEnabledExportControl: false,
+      hasDisabledExportControl: false
+    };
+    if (!panelEl || !panelEl.querySelectorAll) return result;
+
+    var toolbars = Array.from(panelEl.querySelectorAll('toolbar, .extended-response-toolbar, header, [role="toolbar"]'));
+    if (toolbars.length === 0) return result;
+
+    for (var t = 0; t < toolbars.length; t++) {
+      var tb = toolbars[t];
+      if (!isElementVisible(tb)) continue;
+      var controls = Array.from(tb.querySelectorAll(
+        'export-to-docs-button, share-button, [data-test-id*="export"], [data-test-id*="share"], button, [role="button"]'
+      ));
+      for (var c = 0; c < controls.length; c++) {
+        var ctrl = controls[c];
+        if (!isElementVisible(ctrl)) continue;
+        if (ctrl.getAttribute && ctrl.getAttribute('data-gemini-md-exporter')) continue;
+        if (ctrl.closest && ctrl.closest('[data-gemini-md-exporter]')) continue;
+
+        var tag = getTag(ctrl);
+        var testId = ctrl.getAttribute ? (ctrl.getAttribute('data-test-id') || '') : '';
+        var aria = ctrl.getAttribute ? (ctrl.getAttribute('aria-label') || '') : '';
+        var txt = (ctrl.textContent || '').replace(/\s+/g, ' ').trim();
+
+        var isExport =
+          tag === 'EXPORT-TO-DOCS-BUTTON' ||
+          tag === 'SHARE-BUTTON' ||
+          /export|share/i.test(testId) ||
+          /\b(share\s*&\s*export|export\s+to\s+docs|share|export)\b/i.test(aria) ||
+          /\b(share\s*&\s*export|export\s+to\s+docs|share|export)\b/i.test(txt);
+
+        if (!isExport && ctrl.querySelectorAll) {
+          var icons = Array.from(ctrl.querySelectorAll('mat-icon'));
+          for (var ic = 0; ic < icons.length; ic++) {
+            var iconName = (icons[ic].textContent || '').trim().toLowerCase();
+            if (EXPORT_ICON_NAMES.has(iconName)) {
+              isExport = true;
+              break;
+            }
+          }
+        }
+
+        if (!isExport) continue;
+        result.hasExportControl = true;
+        if (isButtonDisabled(ctrl)) {
+          result.hasDisabledExportControl = true;
+        } else {
+          result.hasEnabledExportControl = true;
+        }
+      }
+    }
+    return result;
+  }
+
+  function hasVisibleStopButton(rootEl, isDocLevel) {
+    if (!rootEl || !rootEl.querySelectorAll) return false;
+    var candidates = Array.from(rootEl.querySelectorAll(
+      '[data-test-id*="stop"], button[aria-label*="stop" i], [role="button"][aria-label*="stop" i], .stop-button, .stop-icon, button, [role="button"]'
+    ));
+    var seen = new Set();
+
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (seen.has(el)) continue;
+      seen.add(el);
+      if (!isElementVisible(el)) continue;
+      if (isButtonDisabled(el)) continue;
+      if (el.getAttribute && el.getAttribute('data-gemini-md-exporter')) continue;
+      if (el.closest && el.closest('[data-gemini-md-exporter], tts-control, audio, video')) continue;
+
+      var testId = el.getAttribute ? (el.getAttribute('data-test-id') || '') : '';
+      var aria = el.getAttribute ? (el.getAttribute('aria-label') || '') : '';
+      var txt = (el.textContent || '').replace(/\s+/g, ' ').trim();
+      var cls = typeof el.className === 'string' ? el.className : '';
+      var combined = (aria + ' ' + txt + ' ' + testId).trim();
+
+      if (isDocLevel && /\b(tts|audio|listen|speech|voice|video|media|play|pause|mic|microphone|dictat)\b/i.test(combined)) {
+        continue;
+      }
+
+      var hasStopTestId = /stop/i.test(testId);
+      var hasStopClass = /\b(stop-button|stop-icon)\b/i.test(cls);
+      var hasStopIcon = false;
+      if (el.querySelectorAll) {
+        var icons = Array.from(el.querySelectorAll('mat-icon'));
+        for (var j = 0; j < icons.length; j++) {
+          var iName = (icons[j].textContent || '').trim().toLowerCase();
+          if (iName === 'stop' || iName === 'stop_circle') {
+            hasStopIcon = true;
+            break;
+          }
+        }
+      }
+
+      if (isDocLevel) {
+        var explicitStopLabel = /\bstop(?:\s+(?:generating|response|research|streaming|creating|answering))?\b/i.test(aria) ||
+          /^\s*stop(?:\s+(?:generating|response|research|streaming))?\s*$/i.test(txt);
+        if (hasStopTestId || hasStopClass || explicitStopLabel) {
+          return true;
+        }
+      } else {
+        if (hasStopTestId || hasStopClass || hasStopIcon || /\b(stop|cancel\s+research)\b/i.test(aria) || /^\s*(stop|cancel\s+research)\s*$/i.test(txt)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function isPreReportResearchPlanPanel(panelEl) {
+    if (!panelEl || !panelEl.querySelector) return false;
+    var hasReportBody = !!(
+      panelEl.querySelector('.structured-content-container, deep-research-source-lists') ||
+      inspectPanelToolbarExportState(panelEl).hasEnabledExportControl
+    );
+    if (hasReportBody) return false;
+
+    var widget = panelEl.querySelector('deep-research-confirmation-widget, [data-test-id*="confirmation-widget"]');
+    if (widget && isElementVisible(widget)) {
+      return true;
+    }
+
+    var btns = Array.from(panelEl.querySelectorAll('button, [role="button"]'));
+    for (var i = 0; i < btns.length; i++) {
+      if (!isElementVisible(btns[i])) continue;
+      var txt = (btns[i].textContent || '').replace(/\s+/g, ' ').trim();
+      var aria = btns[i].getAttribute ? (btns[i].getAttribute('aria-label') || '').trim() : '';
+      if (/^(?:start\s+research|edit\s+plan)$/i.test(txt) || /^(?:start\s+research|edit\s+plan)$/i.test(aria)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasVisibleContentVisuals(panelEl, contentEl) {
+    if (!contentEl) return false;
+    var mediaNodes = querySelectorAllDeep(contentEl, 'img, canvas, svg, web-preview, iframe');
+    for (var i = 0; i < mediaNodes.length; i++) {
+      var m = mediaNodes[i];
+      if (!isElementVisible(m)) continue;
+      if (panelEl && isInsidePanelChromeOrSources(m, panelEl)) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Evaluates whether a detected report panel is finished and ready to export/copy.
+   * @param {Element|null} panelEl
+   * @param {Element|null} contentEl
+   * @param {Document} doc
+   * @param {number} cleanWordCount
+   * @returns {{ isReady: boolean, isGenerating: boolean, hasEnabledExportControl: boolean }}
+   */
+  function assessPanelReadiness(panelEl, contentEl, doc, cleanWordCount) {
+    var hasVisuals = hasVisibleContentVisuals(panelEl, contentEl);
+    var toolbarState = inspectPanelToolbarExportState(panelEl);
+
+    if (cleanWordCount === 0 && !hasVisuals) {
+      return {
+        isReady: false,
+        isGenerating: true,
+        hasEnabledExportControl: false
+      };
+    }
+
+    if (isPreReportResearchPlanPanel(panelEl)) {
+      return {
+        isReady: false,
+        isGenerating: false,
+        hasEnabledExportControl: false
+      };
+    }
+
+    if (hasActiveLoadingIndicator(panelEl, contentEl)) {
+      return {
+        isReady: false,
+        isGenerating: true,
+        hasEnabledExportControl: false
+      };
+    }
+
+    if (hasVisibleStopButton(panelEl, false)) {
+      return {
+        isReady: false,
+        isGenerating: true,
+        hasEnabledExportControl: false
+      };
+    }
+
+    if (toolbarState.hasDisabledExportControl && !toolbarState.hasEnabledExportControl) {
+      return {
+        isReady: false,
+        isGenerating: true,
+        hasEnabledExportControl: false
+      };
+    }
+
+    if (doc && hasVisibleStopButton(doc, true) && !toolbarState.hasEnabledExportControl) {
+      return {
+        isReady: false,
+        isGenerating: true,
+        hasEnabledExportControl: false
+      };
+    }
+
+    return {
+      isReady: true,
+      isGenerating: false,
+      hasEnabledExportControl: toolbarState.hasEnabledExportControl
+    };
+  }
+
   /**
    * Scans the DOM and returns prioritized extraction candidates.
    * @param {Document} doc
@@ -993,7 +1266,7 @@
     var coveredPanels = [];
     var coveredContents = [];
 
-    function registerCandidate(id, kind, label, confidence, panelEl, contentEl) {
+    function registerCandidate(id, kind, label, confidence, panelEl, contentEl, readinessOverride) {
       var title = extractTitle(panelEl, contentEl, doc);
       var reg = createSourceRegistry(contentEl, panelEl);
       var skipElements = new Set(reg.skipElements);
@@ -1001,9 +1274,19 @@
       chromeNodes.forEach(function (n) { skipElements.add(n); });
 
       var wordCount = getCleanWordCount(contentEl, skipElements);
-      if (wordCount === 0 && getMeaningfulWordCount(contentEl) > 0 && contentEl && contentEl.querySelector && contentEl.querySelector('img, canvas, svg, iframe, web-preview')) {
+      if (wordCount === 0 && getMeaningfulWordCount(contentEl) > 0 && hasVisibleContentVisuals(panelEl, contentEl)) {
         wordCount = getMeaningfulWordCount(contentEl);
       }
+
+      var readiness = readinessOverride || (
+        (kind === 'deep-research-panel' || kind === 'canvas-panel' || kind === 'export-heuristic')
+          ? assessPanelReadiness(panelEl, contentEl, doc, wordCount)
+          : {
+            isReady: !hasActiveLoadingIndicator(panelEl, contentEl),
+            isGenerating: hasActiveLoadingIndicator(panelEl, contentEl),
+            hasEnabledExportControl: false
+          }
+      );
 
       var displayTitle = title || 'Untitled Report';
       if (kind === 'inline-response' && contentEl) {
@@ -1036,11 +1319,30 @@
         displayTitle: displayTitle,
         wordCount: wordCount,
         sourceCount: reg.sources.length,
+        isReady: readiness.isReady,
+        isGenerating: readiness.isGenerating,
+        hasEnabledExportControl: !!readiness.hasEnabledExportControl,
         needsOpenHint: false
       };
       candidates.push(candidate);
       if (panelEl) coveredPanels.push(panelEl);
       if (contentEl) coveredContents.push(contentEl);
+    }
+
+    function tryRegisterPanel(id, kind, label, confidence, panelEl, contentEl) {
+      if (!contentEl) return;
+      var reg = createSourceRegistry(contentEl, panelEl);
+      var skipElements = new Set(reg.skipElements);
+      var chromeNodes = collectPanelChromeNodes(panelEl, contentEl);
+      chromeNodes.forEach(function (n) { skipElements.add(n); });
+      var cleanWords = getCleanWordCount(contentEl, skipElements);
+      var hasVisuals = hasVisibleContentVisuals(panelEl, contentEl);
+      var readiness = assessPanelReadiness(panelEl, contentEl, doc, cleanWords);
+
+      if (cleanWords === 0 && !hasVisuals && !readiness.isGenerating) {
+        return;
+      }
+      registerCandidate(id, kind, label, confidence, panelEl, contentEl, readiness);
     }
 
     // Priority 1: Deep Research Immersive Panel
@@ -1049,8 +1351,7 @@
       var drPanel = drPanels[i];
       if (!isElementVisible(drPanel)) continue;
       var drContent = pickPanelContentElement(drPanel);
-      if (!drContent || getMeaningfulWordCount(drContent) === 0) continue;
-      registerCandidate('deep-research-' + i, 'deep-research-panel', 'Deep Research Panel', 'high', drPanel, drContent);
+      tryRegisterPanel('deep-research-' + i, 'deep-research-panel', 'Deep Research Panel', 'high', drPanel, drContent);
     }
 
     // Priority 2: Canvas / Extended Response Panel
@@ -1060,18 +1361,17 @@
       if (!isElementVisible(cPanel)) continue;
       if (coveredPanels.some(function (p) { return isDescendantOf(cPanel, p) || isDescendantOf(p, cPanel); })) continue;
       var cContent = pickPanelContentElement(cPanel);
-      if (!cContent || getMeaningfulWordCount(cContent) === 0) continue;
-      registerCandidate('canvas-' + j, 'canvas-panel', 'Canvas Panel', 'high', cPanel, cContent);
+      tryRegisterPanel('canvas-' + j, 'canvas-panel', 'Canvas Panel', 'high', cPanel, cContent);
     }
 
     var proseMirrors = Array.from(doc.querySelectorAll('.immersive-editor .ProseMirror'));
     for (var k = 0; k < proseMirrors.length; k++) {
       var pm = proseMirrors[k];
-      if (!isElementVisible(pm) || getMeaningfulWordCount(pm) === 0) continue;
+      if (!isElementVisible(pm)) continue;
       if (coveredContents.some(function (c) { return isDescendantOf(pm, c) || isDescendantOf(c, pm); })) continue;
       var pmPanel = (pm.closest && pm.closest('extended-response-panel, immersive-panel, .immersive-editor')) || pm.parentElement;
       if (coveredPanels.some(function (p) { return isDescendantOf(pm, p); })) continue;
-      registerCandidate('canvas-pm-' + k, 'canvas-panel', 'Canvas Panel', 'high', pmPanel, pm);
+      tryRegisterPanel('canvas-pm-' + k, 'canvas-panel', 'Canvas Panel', 'high', pmPanel, pm);
     }
 
     // Priority 3: Export-to-Docs heuristic panel
@@ -1079,8 +1379,7 @@
     for (var h = 0; h < heuristicPanels.length; h++) {
       var hPanel = heuristicPanels[h];
       var hContent = pickPanelContentElement(hPanel);
-      if (!hContent || getMeaningfulWordCount(hContent) === 0) continue;
-      registerCandidate('export-heuristic-' + h, 'export-heuristic', 'Research Panel', 'medium', hPanel, hContent);
+      tryRegisterPanel('export-heuristic-' + h, 'export-heuristic', 'Research Panel', 'medium', hPanel, hContent);
     }
 
     var hasPanelCandidate = candidates.some(function (c) {
@@ -1157,6 +1456,9 @@
             displayTitle: 'Selected Excerpt',
             wordCount: getCleanWordCount(selContainer, null),
             sourceCount: 0,
+            isReady: true,
+            isGenerating: false,
+            hasEnabledExportControl: false,
             needsOpenHint: false
           });
         }
@@ -1170,6 +1472,393 @@
     }
     candidates.needsOpenHint = needsOpenHint;
     return candidates;
+  }
+
+  function compareDomOrder(doc, nodeA, nodeB) {
+    if (!nodeA || !nodeB || nodeA === nodeB) return 0;
+    if (typeof nodeA.compareDocumentPosition === 'function') {
+      try {
+        var pos = nodeA.compareDocumentPosition(nodeB);
+        if (pos & 4) return -1; // nodeA precedes nodeB
+        if (pos & 2) return 1;  // nodeA follows nodeB
+      } catch (_err) {
+        // Fallback below
+      }
+    }
+    if (doc && doc.querySelectorAll) {
+      var all = Array.from(doc.querySelectorAll('*'));
+      var idxA = all.indexOf(nodeA);
+      var idxB = all.indexOf(nodeB);
+      if (idxA !== -1 && idxB !== -1) {
+        return idxA - idxB;
+      }
+    }
+    return 0;
+  }
+
+  var PLAN_ETA_TEXT_RE = /^(?:ready\s+in\s+(?:a\s+few\s+)?(?:mins?|minutes?|moments?|seconds?)|estimated\s+time\b.*)$/i;
+
+  function isMeaningfulPlanStep(stepEl) {
+    if (!stepEl || !stepEl.querySelectorAll) return false;
+    var descs = Array.from(stepEl.querySelectorAll('.research-step-description'));
+    if (descs.length === 0) return false;
+    var chunks = [];
+    for (var i = 0; i < descs.length; i++) {
+      collectCleanTextChunks(descs[i], null, chunks);
+    }
+    var text = chunks.join(' ').replace(/\s+/g, ' ').trim();
+    if (!text) return false;
+    if (PLAN_ETA_TEXT_RE.test(text)) return false;
+    return true;
+  }
+
+  function collectPlanSkipElements(el) {
+    var skip = new Set();
+    if (!el || !el.querySelectorAll) return skip;
+    var chrome = Array.from(el.querySelectorAll(
+      '.confirmation-buttons, .plan-actions, .research-plan-actions, .action-buttons, .buttons-container, ' +
+      '.confirmation-footer, .plan-footer, .time-estimate, .eta, [data-test-id*="eta"], [data-test-id*="estimate"], ' +
+      'toolbar, [role="toolbar"]'
+    ));
+    for (var i = 0; i < chrome.length; i++) {
+      skip.add(chrome[i]);
+    }
+
+    var stepsContainer = el.querySelector ? el.querySelector('[data-test-id="research-steps"], .research-steps') : null;
+    if (stepsContainer) {
+      var sib = stepsContainer.nextElementSibling;
+      while (sib) {
+        skip.add(sib);
+        sib = sib.nextElementSibling;
+      }
+    }
+
+    var stepScope = stepsContainer || el;
+    var steps = Array.from(stepScope.querySelectorAll('.research-step'));
+    if (steps.length > 0) {
+      var meaningful = steps.map(isMeaningfulPlanStep);
+      var hasAnyDetailedStep = meaningful.some(Boolean);
+      if (hasAnyDetailedStep) {
+        for (var s = 0; s < steps.length; s++) {
+          if (!meaningful[s]) {
+            skip.add(steps[s]);
+          }
+        }
+      }
+    }
+    return skip;
+  }
+
+  function findResearchPlanItem(doc, coveredPanels, hasDeepResearchContext) {
+    if (!doc || !doc.querySelectorAll) return null;
+
+    // Tier 1: Dedicated research plan widgets
+    var widgetNodes = Array.from(doc.querySelectorAll(
+      'deep-research-confirmation-widget, research-plan, deep-research-plan, ' +
+      '[data-test-id*="research-plan"], [data-test-id*="confirmation-widget"], ' +
+      '.research-plan, .research-plan-container'
+    ));
+    var seenWidgets = [];
+    for (var w = 0; w < widgetNodes.length; w++) {
+      var wEl = widgetNodes[w];
+      if (!isElementVisible(wEl)) continue;
+      if (coveredPanels.some(function (p) { return isDescendantOf(wEl, p); })) continue;
+      if (seenWidgets.some(function (prev) { return isDescendantOf(wEl, prev); })) continue;
+      var wSkip = collectPlanSkipElements(wEl);
+      var wWords = getCleanWordCount(wEl, wSkip);
+      if (wWords === 0) continue;
+      seenWidgets.push(wEl);
+      return {
+        id: 'research-plan',
+        kind: 'research-plan',
+        label: 'Research Plan',
+        available: true,
+        element: wEl,
+        containerEl: (wEl.closest && wEl.closest('model-response, .response-container')) || wEl,
+        skipElements: wSkip,
+        wordCount: wWords,
+        snippet: extractInlineSnippet(wEl, wSkip, 52)
+      };
+    }
+
+    // Tier 2: Inline <model-response> turns outside covered panels
+    var turns = Array.from(doc.querySelectorAll('model-response, .response-container'));
+    var uniqueTurns = [];
+    for (var t = 0; t < turns.length; t++) {
+      var turn = turns[t];
+      if (!isElementVisible(turn)) continue;
+      if (coveredPanels.some(function (p) { return isDescendantOf(turn, p) || isDescendantOf(p, turn); })) continue;
+      if (uniqueTurns.some(function (prev) { return isDescendantOf(turn, prev) || isDescendantOf(prev, turn); })) continue;
+      uniqueTurns.push(turn);
+    }
+
+    function pickTurnContent(turnEl) {
+      var el = (turnEl.querySelector && (
+        turnEl.querySelector('message-content .markdown-main-panel') ||
+        turnEl.querySelector('message-content .markdown') ||
+        turnEl.querySelector('message-content') ||
+        turnEl.querySelector('.markdown-main-panel') ||
+        turnEl.querySelector('.markdown')
+      )) || turnEl;
+      return el;
+    }
+
+    // Match A: Explicit research plan markers in turn
+    for (var a = 0; a < uniqueTurns.length; a++) {
+      var tEl = uniqueTurns[a];
+      var contentNode = pickTurnContent(tEl);
+      if (!contentNode || !isElementVisible(contentNode)) continue;
+      var skipSet = collectPlanSkipElements(contentNode);
+      var wc = getCleanWordCount(contentNode, skipSet);
+      if (wc === 0) continue;
+
+      var hasPlanBtn = false;
+      var tBtns = tEl.querySelectorAll ? Array.from(tEl.querySelectorAll('button, [role="button"]')) : [];
+      for (var bi = 0; bi < tBtns.length; bi++) {
+        var bTxt = ((tBtns[bi].textContent || '') + ' ' + (tBtns[bi].getAttribute ? (tBtns[bi].getAttribute('aria-label') || '') : '')).trim();
+        if (/\b(start\s+research|edit\s+plan)\b/i.test(bTxt)) {
+          hasPlanBtn = true;
+          break;
+        }
+      }
+
+      var hasPlanHeading = false;
+      var heads = contentNode.querySelectorAll ? Array.from(contentNode.querySelectorAll('h1, h2, h3, h4, strong')) : [];
+      for (var hi = 0; hi < heads.length; hi++) {
+        if (/\bresearch\s+plan\b/i.test((heads[hi].textContent || '').trim())) {
+          hasPlanHeading = true;
+          break;
+        }
+      }
+
+      var openSnippet = extractInlineSnippet(contentNode, skipSet, 80);
+      var startsWithPlan = /^(?:here(?:'s| is)\s+(?:a|my|the)\s+)?research\s+plan\b/i.test(openSnippet);
+
+      if (hasPlanBtn || hasPlanHeading || startsWithPlan) {
+        return {
+          id: 'research-plan',
+          kind: 'research-plan',
+          label: 'Research Plan',
+          available: true,
+          element: contentNode,
+          containerEl: tEl,
+          skipElements: skipSet,
+          wordCount: wc,
+          snippet: extractInlineSnippet(contentNode, skipSet, 52)
+        };
+      }
+    }
+
+    // Match B: Substantial model-response preceding the Deep Research entry-chip turn
+    if (hasDeepResearchContext && uniqueTurns.length > 0) {
+      var chipTurnIdx = -1;
+      for (var ct = 0; ct < uniqueTurns.length; ct++) {
+        if (uniqueTurns[ct].querySelector && uniqueTurns[ct].querySelector('deep-research-entry-chip, immersive-entry-chip')) {
+          chipTurnIdx = ct;
+          break;
+        }
+      }
+      if (chipTurnIdx > 0) {
+        for (var p = chipTurnIdx - 1; p >= 0; p--) {
+          var prevTurn = uniqueTurns[p];
+          var prevContent = pickTurnContent(prevTurn);
+          if (!prevContent || !isElementVisible(prevContent)) continue;
+          var prevSkip = collectPlanSkipElements(prevContent);
+          var prevWords = getCleanWordCount(prevContent, prevSkip);
+          if (prevWords >= 15 && !isBoilerplateInlineResponse(prevContent, prevTurn, prevWords)) {
+            return {
+              id: 'research-plan',
+              kind: 'research-plan',
+              label: 'Research Plan',
+              available: true,
+              element: prevContent,
+              containerEl: prevTurn,
+              skipElements: prevSkip,
+              wordCount: prevWords,
+              snippet: extractInlineSnippet(prevContent, prevSkip, 52)
+            };
+          }
+        }
+      }
+    }
+
+    return null;
+  }
+
+  function findUserPromptItem(doc, researchAnchorEl) {
+    if (!doc || !doc.querySelectorAll) return null;
+
+    var rawNodes = Array.from(doc.querySelectorAll(
+      'user-query, [data-test-id="user-query"], [data-test-id*="user-query"], .user-query-container, .user-query-bubble-with-background'
+    ));
+    var containers = [];
+    for (var i = 0; i < rawNodes.length; i++) {
+      var node = rawNodes[i];
+      if (!isElementVisible(node)) continue;
+      if (containers.some(function (prev) { return isDescendantOf(node, prev) || isDescendantOf(prev, node); })) {
+        continue;
+      }
+      containers.push(node);
+    }
+
+    var validPrompts = [];
+    for (var j = 0; j < containers.length; j++) {
+      var container = containers[j];
+      var content = (container.querySelector && (
+        container.querySelector('.query-text') ||
+        container.querySelector('[data-test-id="query-text"]') ||
+        container.querySelector('.query-content') ||
+        container.querySelector('user-query-content')
+      )) || container;
+      if (!isElementVisible(content)) continue;
+      var wc = getCleanWordCount(content, null);
+      if (wc === 0) continue;
+      validPrompts.push({
+        containerEl: container,
+        element: content,
+        wordCount: wc
+      });
+    }
+
+    if (validPrompts.length === 0) return null;
+
+    var chosen = validPrompts[0];
+    if (researchAnchorEl && validPrompts.length > 1) {
+      var preceding = validPrompts.filter(function (p) {
+        return compareDomOrder(doc, p.containerEl, researchAnchorEl) < 0;
+      });
+      if (preceding.length > 0) {
+        chosen = preceding[preceding.length - 1];
+      }
+    }
+
+    return {
+      id: 'prompt',
+      kind: 'prompt',
+      label: 'Prompt',
+      available: true,
+      element: chosen.element,
+      containerEl: chosen.containerEl,
+      wordCount: chosen.wordCount,
+      snippet: extractInlineSnippet(chosen.element, null, 52)
+    };
+  }
+
+  /**
+   * Detects selectable export items on the page: Report, Research Plan, and Prompt.
+   * @param {Document} doc
+   * @param {Array<object>} [existingCandidates]
+   */
+  function detectExportItems(doc, existingCandidates) {
+    var candidates = existingCandidates || detectCandidates(doc);
+    var coveredPanels = [];
+    var hasPanelCandidate = false;
+    var hasDeepResearchPanel = false;
+
+    for (var i = 0; i < candidates.length; i++) {
+      var c = candidates[i];
+      if (c.confidence === 'high' || c.confidence === 'medium') {
+        hasPanelCandidate = true;
+        if (c.panelEl) coveredPanels.push(c.panelEl);
+      }
+      if (c.kind === 'deep-research-panel') {
+        hasDeepResearchPanel = true;
+      }
+    }
+
+    var hasDeepResearchContext = hasDeepResearchPanel || hasClosedResearchCard(doc);
+    var researchPlan = findResearchPlanItem(doc, coveredPanels, hasDeepResearchContext);
+
+    if (researchPlan) {
+      for (var ci = 0; ci < candidates.length; ci++) {
+        var cand = candidates[ci];
+        if (cand.kind !== 'inline-response') continue;
+        var overlapsPlan =
+          cand.contentEl === researchPlan.element ||
+          isDescendantOf(cand.contentEl, researchPlan.containerEl) ||
+          isDescendantOf(researchPlan.element, cand.contentEl) ||
+          isDescendantOf(researchPlan.containerEl, cand.contentEl) ||
+          (cand.panelEl && (
+            cand.panelEl === researchPlan.containerEl ||
+            isDescendantOf(researchPlan.element, cand.panelEl)
+          ));
+        if (overlapsPlan) {
+          cand.isResearchPlan = true;
+        }
+      }
+    }
+
+    var researchAnchorEl = researchPlan ? researchPlan.containerEl : null;
+    if (!researchAnchorEl && doc && doc.querySelector) {
+      var chip = doc.querySelector('deep-research-entry-chip, immersive-entry-chip');
+      if (chip) {
+        researchAnchorEl = (chip.closest && chip.closest('model-response, .response-container')) || chip;
+      }
+    }
+
+    var promptItem = findUserPromptItem(doc, researchAnchorEl);
+
+    var reportItem = null;
+    if (candidates.length > 0) {
+      var primary = candidates[0];
+      var isSameAsPlan = !hasPanelCandidate && researchPlan && (
+        primary.contentEl === researchPlan.element ||
+        isDescendantOf(primary.contentEl, researchPlan.containerEl) ||
+        isDescendantOf(researchPlan.element, primary.contentEl)
+      );
+      if (!isSameAsPlan) {
+        reportItem = {
+          id: 'report',
+          kind: 'report',
+          label: 'Report',
+          available: true,
+          wordCount: primary.wordCount,
+          snippet: primary.displayTitle || primary.title,
+          isReady: primary.isReady !== false,
+          isGenerating: !!primary.isGenerating,
+          candidateId: primary.id,
+          element: primary.contentEl,
+          containerEl: primary.panelEl
+        };
+      }
+    }
+
+    var items = [];
+    var byKind = {};
+    if (reportItem) {
+      items.push(reportItem);
+      byKind.report = reportItem;
+    }
+    if (researchPlan) {
+      items.push(researchPlan);
+      byKind['research-plan'] = researchPlan;
+    }
+    if (promptItem) {
+      items.push(promptItem);
+      byKind.prompt = promptItem;
+    }
+
+    return {
+      items: items,
+      byKind: byKind,
+      candidates: candidates
+    };
+  }
+
+  function serializeAvailableItems(items) {
+    return (items || []).map(function (it) {
+      return {
+        id: it.id,
+        kind: it.kind,
+        label: it.label,
+        available: !!it.available,
+        wordCount: Number(it.wordCount) || 0,
+        snippet: it.snippet || '',
+        isReady: it.isReady !== false,
+        isGenerating: !!it.isGenerating,
+        candidateId: it.candidateId || null
+      };
+    });
   }
 
   function formatBibliographySection(sources, citationStyle) {
@@ -1201,8 +1890,22 @@
     return lines.join('\n');
   }
 
+  function stripLeadingHeadingMatch(md, expectedText) {
+    var trimmed = String(md || '').trim();
+    var lines = trimmed.split('\n');
+    if (lines.length === 0) return trimmed;
+    var m = lines[0].match(/^#{1,3}\s+(.+?)\s*$/);
+    if (!m) return trimmed;
+    var h = m[1].trim().toLowerCase();
+    var exp = String(expectedText || '').trim().toLowerCase();
+    if (exp && h === exp) {
+      return lines.slice(1).join('\n').trim();
+    }
+    return trimmed;
+  }
+
   /**
-   * Extracts the active or requested Deep Research report into clean Markdown.
+   * Extracts the active or requested Deep Research items (Report, Research Plan, Prompt) into clean Markdown.
    * @param {Document} doc
    * @param {object} [options]
    * @returns {object}
@@ -1210,100 +1913,254 @@
   function extractReport(doc, options) {
     var opts = Object.assign({}, DEFAULT_SETTINGS, options || {});
     var candidates = detectCandidates(doc);
+    var detected = detectExportItems(doc, candidates);
+    var serializedAvailable = serializeAvailableItems(detected.items);
 
-    if (candidates.length === 0) {
-      return {
-        ok: false,
-        needsOpenHint: !!candidates.needsOpenHint,
-        error: candidates.needsOpenHint
-          ? 'Open the Deep Research report panel first to extract the full report.'
-          : 'No Gemini Deep Research report or response found on this page.'
-      };
+    var wantPrompt;
+    var wantResearchPlan;
+    var wantReport;
+    if (Array.isArray(opts.selectedItems)) {
+      wantPrompt = opts.selectedItems.indexOf('prompt') !== -1;
+      wantResearchPlan = opts.selectedItems.indexOf('research-plan') !== -1;
+      wantReport = opts.selectedItems.indexOf('report') !== -1;
+    } else {
+      wantPrompt = !!opts.includePrompt;
+      wantResearchPlan = !!opts.includeResearchPlan;
+      wantReport = opts.includeReport !== false;
     }
 
     var candidate = null;
-    if (opts.candidateId) {
-      for (var i = 0; i < candidates.length; i++) {
-        if (candidates[i].id === opts.candidateId) {
-          candidate = candidates[i];
-          break;
+    if (wantReport) {
+      if (opts.candidateId) {
+        for (var i = 0; i < candidates.length; i++) {
+          if (candidates[i].id === opts.candidateId) {
+            candidate = candidates[i];
+            break;
+          }
         }
       }
-    }
-    if (!candidate) {
-      candidate = candidates[0];
-    }
-
-    var registry = createSourceRegistry(candidate.contentEl, candidate.panelEl);
-    var imageRegistry = createImageRegistry();
-    var skipElements = new Set(registry.skipElements);
-
-    var chromeNodes = collectPanelChromeNodes(candidate.panelEl, candidate.contentEl);
-    chromeNodes.forEach(function (n) { skipElements.add(n); });
-
-    if (opts.citationStyle === 'footnotes' && registry.hasInlineBibliography) {
-      for (var n = 0; n < registry.inlineBibliographyNodes.length; n++) {
-        skipElements.add(registry.inlineBibliographyNodes[n]);
+      if (!candidate && detected.byKind.report && candidates.length > 0) {
+        candidate = candidates[0];
       }
     }
 
-    var body = htmlNodeToMarkdown(candidate.contentEl, {
-      citationStyle: opts.citationStyle,
-      imageMode: opts.imageMode || 'embed',
-      sourceRegistry: registry,
-      imageRegistry: imageRegistry,
-      skipElements: skipElements
-    });
+    var reportGenerating = !!(candidate && candidate.isGenerating && !candidate.isReady);
+    var reportExtractable = !!(candidate && !(reportGenerating && candidate.wordCount === 0));
+    var promptItem = wantPrompt ? detected.byKind.prompt : null;
+    var planItem = wantResearchPlan ? detected.byKind['research-plan'] : null;
 
-    var title = candidate.title && candidate.title !== 'Untitled Report'
-      ? candidate.title
-      : extractTitle(candidate.panelEl, candidate.contentEl, doc);
-
-    var md = body.trim();
-    if (title && !/^#\s+/.test(md)) {
-      md = md ? '# ' + title + '\n\n' + md : '# ' + title;
+    if (!reportExtractable && !promptItem && !planItem) {
+      var anyGenerating = candidates.some(function (c) { return c.isGenerating && !c.isReady; });
+      return {
+        ok: false,
+        needsOpenHint: !!candidates.needsOpenHint,
+        isGenerating: anyGenerating,
+        availableItems: serializedAvailable,
+        error: anyGenerating
+          ? 'Deep Research report is still being generated.'
+          : (candidates.needsOpenHint
+            ? 'Open the Deep Research report panel first to extract the full report.'
+            : 'No Gemini Deep Research report or response found on this page.')
+      };
     }
 
-    var sources = registry.sources;
-    if (opts.citationStyle === 'footnotes' && sources.length > 0) {
-      md += formatBibliographySection(sources, 'footnotes').trimEnd();
-    } else if (opts.includeSources && !registry.hasInlineBibliography && sources.length > 0) {
-      md += formatBibliographySection(sources, opts.citationStyle).trimEnd();
+    var effectiveImageMode = opts.imageMode || 'embed';
+    var imageRegistry = createImageRegistry();
+    var sources = [];
+    var reportMdBody = '';
+    var reportTitle = '';
+
+    if (reportExtractable) {
+      var registry = createSourceRegistry(candidate.contentEl, candidate.panelEl);
+      var skipElements = new Set(registry.skipElements);
+
+      var chromeNodes = collectPanelChromeNodes(candidate.panelEl, candidate.contentEl);
+      chromeNodes.forEach(function (n) { skipElements.add(n); });
+
+      if (opts.citationStyle === 'footnotes' && registry.hasInlineBibliography) {
+        for (var n = 0; n < registry.inlineBibliographyNodes.length; n++) {
+          skipElements.add(registry.inlineBibliographyNodes[n]);
+        }
+      }
+
+      var body = htmlNodeToMarkdown(candidate.contentEl, {
+        citationStyle: opts.citationStyle,
+        imageMode: effectiveImageMode,
+        sourceRegistry: registry,
+        imageRegistry: imageRegistry,
+        skipElements: skipElements
+      });
+
+      reportTitle = candidate.title && candidate.title !== 'Untitled Report'
+        ? candidate.title
+        : extractTitle(candidate.panelEl, candidate.contentEl, doc);
+
+      reportMdBody = body.trim();
+      sources = registry.sources;
+      if (opts.citationStyle === 'footnotes' && sources.length > 0) {
+        reportMdBody += formatBibliographySection(sources, 'footnotes').trimEnd();
+      } else if (opts.includeSources && !registry.hasInlineBibliography && sources.length > 0) {
+        reportMdBody += formatBibliographySection(sources, opts.citationStyle).trimEnd();
+      }
     }
 
-    var images = imageRegistry.images;
+    var promptMd = '';
+    if (promptItem) {
+      promptMd = htmlNodeToMarkdown(promptItem.element, {
+        citationStyle: 'strip',
+        imageMode: effectiveImageMode,
+        imageRegistry: imageRegistry
+      }).trim();
+      promptMd = promptMd.replace(/^you said\s*\n+/i, '').trim();
+    }
+
+    var planMd = '';
+    var planTitle = '';
+    if (planItem) {
+      if (planItem.element && planItem.element.querySelector) {
+        var planTitleEl =
+          planItem.element.querySelector('[data-test-id="title"]') ||
+          planItem.element.querySelector('[role="heading"], h1, h2, h3');
+        if (planTitleEl) {
+          var pt = (planTitleEl.textContent || '').replace(/\s+/g, ' ').trim();
+          if (pt && !/^research\s+plan$/i.test(pt)) {
+            planTitle = pt;
+          }
+        }
+      }
+      planMd = htmlNodeToMarkdown(planItem.element, {
+        citationStyle: opts.citationStyle,
+        imageMode: effectiveImageMode,
+        imageRegistry: imageRegistry,
+        skipElements: planItem.skipElements || null,
+        allowHiddenFromMessageActions: true
+      }).trim();
+    }
+
+    var includedItems = [];
+    if (promptMd) includedItems.push('prompt');
+    if (planMd) includedItems.push('research-plan');
+    if (reportExtractable) includedItems.push('report');
+
+    if (includedItems.length === 0) {
+      return {
+        ok: false,
+        needsOpenHint: !!candidates.needsOpenHint,
+        isGenerating: reportGenerating,
+        availableItems: serializedAvailable,
+        error: 'Selected item could not be extracted.'
+      };
+    }
+
+    var primaryCandTitle = (candidates[0] && candidates[0].title && candidates[0].title !== 'Untitled Report')
+      ? candidates[0].title
+      : '';
+    var fallbackTitle = reportTitle || primaryCandTitle || planTitle || cleanPageTitle(doc && doc.title ? doc.title : '');
+    if (/^(?:google\s+)?gemini$/i.test(fallbackTitle)) fallbackTitle = '';
+
+    var md = '';
+    var titleForOutput = fallbackTitle;
+    var exportedAt = new Date().toISOString();
+    var filename;
+
+    if (includedItems.length === 1 && includedItems[0] === 'report') {
+      md = reportMdBody;
+      if (reportTitle && !/^#\s+/.test(md)) {
+        md = md ? '# ' + reportTitle + '\n\n' + md : '# ' + reportTitle;
+      }
+      filename = slugifyFilename(reportTitle, exportedAt);
+    } else if (includedItems.length === 1 && includedItems[0] === 'prompt') {
+      md = promptMd;
+      titleForOutput = fallbackTitle ? fallbackTitle + ' - Prompt' : 'Gemini Prompt';
+      filename = slugifyFilename(titleForOutput, exportedAt);
+    } else if (includedItems.length === 1 && includedItems[0] === 'research-plan') {
+      md = planMd;
+      if (fallbackTitle) {
+        var strippedSelfTitle = stripLeadingHeadingMatch(md, fallbackTitle);
+        if (strippedSelfTitle !== md) {
+          md = '# ' + fallbackTitle + '\n\n' + strippedSelfTitle;
+        }
+      }
+      titleForOutput = fallbackTitle ? fallbackTitle + ' - Research Plan' : 'Research Plan';
+      filename = slugifyFilename(titleForOutput, exportedAt);
+    } else {
+      var sections = [];
+      if (promptMd) {
+        sections.push('## Prompt\n\n' + promptMd);
+      }
+      if (planMd) {
+        var cleanPlan = stripLeadingHeadingMatch(planMd, 'Research Plan');
+        if (fallbackTitle) {
+          cleanPlan = stripLeadingHeadingMatch(cleanPlan, fallbackTitle);
+        }
+        sections.push('## Research Plan\n\n' + (cleanPlan || planMd));
+      }
+      if (reportExtractable) {
+        var cleanReport = fallbackTitle ? stripLeadingHeadingMatch(reportMdBody, fallbackTitle) : reportMdBody;
+        sections.push('## Report\n\n' + (cleanReport || reportMdBody));
+      }
+      md = sections.join('\n\n---\n\n');
+      if (fallbackTitle) {
+        md = '# ' + fallbackTitle + '\n\n' + md;
+      }
+      filename = slugifyFilename(fallbackTitle || 'Gemini Deep Research', exportedAt);
+    }
+
+    var images = effectiveImageMode === 'exclude' ? [] : imageRegistry.images;
     var hasCapturedIframe = images.some(function (img) { return img.kind === 'iframe'; });
-    if (images.length > 0 && ((opts.imageMode || 'embed') === 'embed' || hasCapturedIframe)) {
+    if (effectiveImageMode !== 'exclude' && images.length > 0 && (effectiveImageMode === 'embed' || hasCapturedIframe)) {
       md += '\n\n' + formatImageDefinitions(images);
     }
 
-    var exportedAt = new Date().toISOString();
     var pageUrl = (doc && doc.location && doc.location.href) ? doc.location.href : 'https://gemini.google.com/';
     if (opts.includeFrontmatter) {
-      md = buildFrontmatter(title, pageUrl, exportedAt, sources.length) + md;
+      md = buildFrontmatter(titleForOutput || reportTitle, pageUrl, exportedAt, sources.length) + md;
     }
 
     if (md && !md.endsWith('\n')) {
       md += '\n';
     }
 
-    var filename = slugifyFilename(title, exportedAt);
     var stats = computeStats(md, sources.length, images.length);
+    if (reportExtractable && includedItems.length === 1 && includedItems[0] === 'report') {
+      for (var ai = 0; ai < serializedAvailable.length; ai++) {
+        if (serializedAvailable[ai].kind === 'report') {
+          serializedAvailable[ai].wordCount = stats.words;
+          break;
+        }
+      }
+    }
+    var activeCand = candidate || candidates[0] || {
+      id: includedItems[0] || 'report',
+      kind: includedItems[0] || 'report',
+      label: includedItems[0] === 'prompt' ? 'Prompt' : (includedItems[0] === 'research-plan' ? 'Research Plan' : 'Report'),
+      confidence: 'high',
+      title: titleForOutput || 'Gemini Deep Research',
+      displayTitle: titleForOutput || 'Gemini Deep Research',
+      wordCount: stats.words,
+      sourceCount: sources.length,
+      isReady: true,
+      isGenerating: false,
+      isResearchPlan: false
+    };
 
     return {
       ok: true,
       markdown: md,
       filename: filename,
-      title: title || 'Gemini Deep Research Report',
+      title: titleForOutput || reportTitle || 'Gemini Deep Research Report',
       candidate: {
-        id: candidate.id,
-        kind: candidate.kind,
-        label: candidate.label,
-        confidence: candidate.confidence,
-        title: candidate.title,
-        displayTitle: candidate.displayTitle || candidate.title,
+        id: activeCand.id,
+        kind: activeCand.kind,
+        label: activeCand.label,
+        confidence: activeCand.confidence,
+        title: activeCand.title,
+        displayTitle: activeCand.displayTitle || activeCand.title,
         wordCount: stats.words,
-        sourceCount: sources.length
+        sourceCount: sources.length,
+        isReady: activeCand.isReady !== false,
+        isGenerating: !!activeCand.isGenerating,
+        isResearchPlan: !!activeCand.isResearchPlan
       },
       candidates: candidates.map(function (c) {
         return {
@@ -1313,10 +2170,16 @@
           confidence: c.confidence,
           title: c.title,
           displayTitle: c.displayTitle || c.title,
-          wordCount: c.id === candidate.id ? stats.words : c.wordCount,
-          sourceCount: c.sourceCount
+          wordCount: (candidate && c.id === candidate.id && includedItems.length === 1 && includedItems[0] === 'report') ? stats.words : c.wordCount,
+          sourceCount: c.sourceCount,
+          isReady: c.isReady !== false,
+          isGenerating: !!c.isGenerating,
+          isResearchPlan: !!c.isResearchPlan
         };
       }),
+      availableItems: serializedAvailable,
+      includedItems: includedItems,
+      isGenerating: reportGenerating || candidates.some(function (c) { return c.isGenerating && !c.isReady; }),
       needsOpenHint: !!candidates.needsOpenHint,
       stats: stats,
       sourcesCount: sources.length,
@@ -1327,6 +2190,8 @@
 
   var api = {
     detectCandidates: detectCandidates,
+    detectExportItems: detectExportItems,
+    assessPanelReadiness: assessPanelReadiness,
     extractReport: extractReport,
     createSourceRegistry: createSourceRegistry,
     createImageRegistry: createImageRegistry,

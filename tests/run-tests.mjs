@@ -1213,3 +1213,625 @@ test('converter and frameCapture strip vbscript/data links and unsafe embedded t
   assert.ok(!fo.svgString.includes('javascript:alert'));
   assert.ok(fo.svgString.includes('Visible chart label'));
 });
+
+// ---------------------------------------------------------------------------
+// 9. Image exclusion, report readiness, multi-item selection, & original SVG
+// ---------------------------------------------------------------------------
+
+test('sanitizeSettings supports imageMode exclude and item selection flags with all-false guard', () => {
+  const excluded = shared.sanitizeSettings({
+    settingsVersion: 2,
+    imageMode: 'exclude',
+    includePrompt: true,
+    includeResearchPlan: true,
+    includeReport: false
+  });
+  assert.equal(excluded.imageMode, 'exclude');
+  assert.equal(excluded.includePrompt, true);
+  assert.equal(excluded.includeResearchPlan, true);
+  assert.equal(excluded.includeReport, false);
+
+  // All three item flags false falls back to includeReport: true
+  const allFalse = shared.sanitizeSettings({
+    settingsVersion: 2,
+    includePrompt: false,
+    includeResearchPlan: false,
+    includeReport: false
+  });
+  assert.equal(allFalse.includeReport, true);
+  assert.equal(allFalse.includePrompt, false);
+  assert.equal(allFalse.includeResearchPlan, false);
+});
+
+test('imageMode exclude strips all media, media-only figures, and image-only links while keeping prose and non-media figures', () => {
+  const doc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar><span class="title-text">Clean Text Report</span></toolbar>
+      <div class="container">
+        <div class="structured-content-container">
+          <h2>Overview</h2>
+          <p>Key findings are summarized below with <a href="https://example.com/study">full reference</a>.</p>
+          <button class="image-button"><img src="https://cdn.example.com/btn-img.png" alt="Button Chart"><span>Expand</span></button>
+          <figure>
+            <picture><img src="https://cdn.example.com/fig.png" alt="Trend"></picture>
+            <figcaption>Figure 1: Orphaned caption should not appear</figcaption>
+          </figure>
+          <figure>
+            <pre><code class="language-js">const x = 1;</code></pre>
+            <figcaption>Listing 1: Code figure stays</figcaption>
+          </figure>
+          <canvas width="500" height="300"></canvas>
+          <svg width="400" height="200" viewBox="0 0 400 200"><rect width="400" height="200" /></svg>
+          <div class="media-card" role="img" style="background-image: url('https://cdn.example.com/bg.png')"></div>
+          <a href="https://example.com/chart-link"><img src="https://cdn.example.com/thumb.png" alt="Thumb"></a>
+          <web-preview><iframe src="https://abc.scf.usercontent.goog/gemini-code-immersive/shim.html" style="height: 500px;"></iframe></web-preview>
+        </div>
+        <generated-image><single-image></single-image></generated-image>
+      </div>
+    </deep-research-immersive-panel>
+  `);
+  const canvas = doc.querySelector('canvas');
+  canvas.toDataURL = () => 'data:image/png;base64,iVBORw0KGgo=';
+  const singleImage = doc.querySelector('single-image');
+  const shadow = singleImage.attachShadow({ mode: 'open' });
+  const sImg = doc.createElement('img');
+  sImg.setAttribute('src', 'https://lh3.googleusercontent.com/shadow.png');
+  sImg.setAttribute('alt', 'Shadow Visual');
+  shadow.appendChild(sImg);
+
+  const res = extractor.extractReport(doc, { imageMode: 'exclude', includeSources: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.imagesCount, 0);
+  assert.equal(res.imageAssets.length, 0);
+  assert.equal(res.stats.images, 0);
+  assert.ok(!res.markdown.includes('!['), 'Must not emit any markdown image tokens');
+  assert.ok(!res.markdown.includes('[image1]:'), 'Must not emit image reference definitions');
+  assert.ok(!res.markdown.includes('Orphaned caption'), 'Must skip media-only figure caption');
+  assert.ok(!res.markdown.includes('https://example.com/chart-link'), 'Must skip image-only anchor fallback');
+  assert.ok(res.markdown.includes('[full reference](https://example.com/study)'), 'Must keep normal links');
+  assert.ok(res.markdown.includes('const x = 1;'), 'Must keep non-media figure code');
+  assert.ok(res.markdown.includes('*Listing 1: Code figure stays*'), 'Must keep non-media figure caption');
+});
+
+test('assessPanelReadiness and detectCandidates withhold readiness while researching, loading, disabled, or streaming', () => {
+  // 1. Progress bar / spinner / aria-busy -> not ready, generating
+  const loadingDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar><span class="title-text">Battery Research</span></toolbar>
+      <div class="structured-content-container">
+        <mat-progress-bar role="progressbar"></mat-progress-bar>
+        <p>Researching 18 websites and analyzing results...</p>
+      </div>
+    </deep-research-immersive-panel>
+  `);
+  const loadingCands = extractor.detectCandidates(loadingDoc);
+  assert.equal(loadingCands.length, 1);
+  assert.equal(loadingCands[0].isReady, false);
+  assert.equal(loadingCands[0].isGenerating, true);
+
+  // 2. Disabled export button -> not ready
+  const disabledExportDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar>
+        <span class="title-text">Battery Research</span>
+        <div class="action-buttons"><button aria-label="Share & export" aria-disabled="true">Share &amp; export</button></div>
+      </toolbar>
+      <div class="structured-content-container"><p>Streaming first paragraph of report...</p></div>
+    </deep-research-immersive-panel>
+  `);
+  const disabledCands = extractor.detectCandidates(disabledExportDoc);
+  assert.equal(disabledCands[0].isReady, false);
+  assert.equal(disabledCands[0].isGenerating, true);
+
+  // 3. Pre-report confirmation widget / Start research inside panel -> not ready
+  const prePlanDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <deep-research-confirmation-widget>
+        <p>Step 1: Search papers. Step 2: Compare benchmarks.</p>
+        <button>Edit plan</button>
+        <button>Start research</button>
+      </deep-research-confirmation-widget>
+    </deep-research-immersive-panel>
+  `);
+  const prePlanCands = extractor.detectCandidates(prePlanDoc);
+  assert.equal(prePlanCands[0].isReady, false);
+
+  // 4. Page-level Stop button when panel has no enabled export button -> not ready
+  const streamingDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar><span class="title-text">Streaming Report</span></toolbar>
+      <div class="structured-content-container"><p>First streaming paragraph...</p></div>
+    </deep-research-immersive-panel>
+    <div class="input-area"><button aria-label="Stop response">Stop</button></div>
+  `);
+  const streamingCands = extractor.detectCandidates(streamingDoc);
+  assert.equal(streamingCands[0].isReady, false);
+  assert.equal(streamingCands[0].isGenerating, true);
+
+  // 5. Page-level Stop button WITH enabled export button (follow-up chat streaming while report is already finished) -> ready
+  const followUpDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar>
+        <span class="title-text">Finished Report</span>
+        <div class="action-buttons"><button aria-label="Share & export">Share &amp; export</button></div>
+      </toolbar>
+      <div class="structured-content-container"><h2>Summary</h2><p>Complete report body.</p></div>
+    </deep-research-immersive-panel>
+    <div class="input-area"><button aria-label="Stop response">Stop</button></div>
+  `);
+  const followUpCands = extractor.detectCandidates(followUpDoc);
+  assert.equal(followUpCands[0].isReady, true);
+  assert.equal(followUpCands[0].isGenerating, false);
+
+  // 6. Thoughts-only panel (0 clean report words) -> not ready
+  const thoughtsOnlyDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar><span class="title-text">Deep Research</span></toolbar>
+      <div class="container"><model-thoughts><p>Searching sources...</p></model-thoughts></div>
+    </deep-research-immersive-panel>
+  `);
+  const thoughtsCands = extractor.detectCandidates(thoughtsOnlyDoc);
+  assert.equal(thoughtsCands.length, 1);
+  assert.equal(thoughtsCands[0].isReady, false);
+  assert.equal(thoughtsCands[0].isGenerating, true);
+
+  // 7. Localized non-English completed panel -> ready
+  const localizedDoc = parseHTML(`
+    <deep-research-immersive-panel>
+      <toolbar>
+        <span class="title-text">Итоговый отчёт</span>
+        <div class="action-buttons"><button aria-label="Поделиться и экспортировать"><mat-icon>share</mat-icon></button></div>
+      </toolbar>
+      <div class="structured-content-container"><h2>Выводы</h2><p>Подробный анализ завершён.</p></div>
+    </deep-research-immersive-panel>
+  `);
+  const localizedCands = extractor.detectCandidates(localizedDoc);
+  assert.equal(localizedCands[0].isReady, true);
+  assert.equal(localizedCands[0].isGenerating, false);
+});
+
+test('detectExportItems and extractReport support Prompt, Research Plan, and Report individually and combined', () => {
+  const html = `
+    <html><head><title>Quantum Networking - Google Gemini</title></head><body>
+      <div id="chat-history">
+        <user-query>
+          <span class="cdk-visually-hidden">You said</span>
+          <user-query-content>
+            <div class="query-text">
+              <p class="query-text-line">Compare quantum repeater architectures for long-distance entanglement in 2026.</p>
+            </div>
+          </user-query-content>
+          <button aria-label="Edit prompt">Edit</button>
+        </user-query>
+        <model-response>
+          <deep-research-confirmation-widget>
+            <h2>Research Plan</h2>
+            <ol>
+              <li>Survey memory-based and all-photonic quantum repeaters</li>
+              <li>Compare fidelity and entanglement distribution rates</li>
+            </ol>
+            <div class="confirmation-buttons"><button>Edit plan</button><button>Start research</button></div>
+          </deep-research-confirmation-widget>
+        </model-response>
+      </div>
+      <deep-research-immersive-panel>
+        <toolbar class="extended-response-toolbar">
+          <span class="title-text">Quantum Repeater Architectures 2026</span>
+          <div class="action-buttons"><button aria-label="Share & export">Share &amp; export</button></div>
+        </toolbar>
+        <div class="container">
+          <div class="structured-content-container">
+            <h1>Quantum Repeater Architectures 2026</h1>
+            <h2>Executive Summary</h2>
+            <p>Second-generation error-corrected repeaters reduce photon loss<source-footnote><button data-turn-source-index="0">1</button></source-footnote>.</p>
+          </div>
+          <deep-research-source-lists>
+            <browse-web-item><a href="https://arxiv.org/abs/2601.12345">Quantum Repeater Review 2026</a></browse-web-item>
+          </deep-research-source-lists>
+        </div>
+      </deep-research-immersive-panel>
+    </body></html>
+  `;
+  const doc = parseHTML(html);
+
+  const detected = extractor.detectExportItems(doc);
+  assert.ok(detected.byKind.report);
+  assert.ok(detected.byKind['research-plan']);
+  assert.ok(detected.byKind.prompt);
+
+  // 1. Prompt only
+  const promptOnly = extractor.extractReport(doc, {
+    includePrompt: true,
+    includeResearchPlan: false,
+    includeReport: false
+  });
+  assert.equal(promptOnly.ok, true);
+  assert.deepEqual(promptOnly.includedItems, ['prompt']);
+  assert.equal(promptOnly.markdown.trim(), 'Compare quantum repeater architectures for long-distance entanglement in 2026.');
+  assert.ok(!promptOnly.markdown.includes('You said'));
+  assert.ok(!promptOnly.markdown.includes('Edit'));
+
+  // 2. Research plan only
+  const planOnly = extractor.extractReport(doc, {
+    includePrompt: false,
+    includeResearchPlan: true,
+    includeReport: false
+  });
+  assert.equal(planOnly.ok, true);
+  assert.deepEqual(planOnly.includedItems, ['research-plan']);
+  assert.ok(planOnly.markdown.includes('Survey memory-based and all-photonic quantum repeaters'));
+  assert.ok(!planOnly.markdown.includes('Start research'));
+  assert.ok(!planOnly.markdown.includes('Edit plan'));
+
+  // 3. Combined Prompt + Research Plan + Report
+  const combined = extractor.extractReport(doc, {
+    includePrompt: true,
+    includeResearchPlan: true,
+    includeReport: true,
+    citationStyle: 'inline',
+    includeSources: true
+  });
+  assert.equal(combined.ok, true);
+  assert.deepEqual(combined.includedItems, ['prompt', 'research-plan', 'report']);
+  assert.ok(combined.markdown.startsWith('# Quantum Repeater Architectures 2026\n\n## Prompt\n\nCompare quantum repeater architectures'));
+  assert.ok(combined.markdown.includes('\n\n---\n\n## Research Plan\n\n1. Survey memory-based'));
+  // Should not duplicate ## Research Plan or # Quantum Repeater Architectures 2026
+  assert.equal((combined.markdown.match(/## Research Plan/g) || []).length, 1);
+  assert.equal((combined.markdown.match(/# Quantum Repeater Architectures 2026/g) || []).length, 1);
+  assert.ok(combined.markdown.includes('\n\n---\n\n## Report\n\n## Executive Summary'));
+  assert.ok(combined.markdown.includes('## Sources\n\n1. [Quantum Repeater Review 2026](https://arxiv.org/abs/2601.12345)'));
+
+  // 4. Pre-report stage (only Prompt + Research Plan exist)
+  const preDoc = parseHTML(`
+    <div id="chat-history">
+      <user-query><div class="query-text"><p>Analyze solid-state battery supply chains.</p></div></user-query>
+      <model-response>
+        <deep-research-confirmation-widget>
+          <ol><li>Map lithium refining capacity</li><li>Assess cathode bottlenecks</li></ol>
+          <button>Start research</button>
+        </deep-research-confirmation-widget>
+      </model-response>
+    </div>
+  `);
+  const preDetected = extractor.detectExportItems(preDoc);
+  assert.ok(preDetected.byKind.prompt);
+  assert.ok(preDetected.byKind['research-plan']);
+  assert.equal(preDetected.byKind.report, undefined);
+
+  const preCombined = extractor.extractReport(preDoc, {
+    includePrompt: true,
+    includeResearchPlan: true,
+    includeReport: false
+  });
+  assert.equal(preCombined.ok, true);
+  assert.deepEqual(preCombined.includedItems, ['prompt', 'research-plan']);
+  assert.ok(preCombined.markdown.includes('## Prompt\n\nAnalyze solid-state battery supply chains.'));
+  assert.ok(preCombined.markdown.includes('## Research Plan\n\n1. Map lithium refining capacity'));
+});
+
+test('original SVG preservation: converter sanitizes inline SVGs & normalizes svg data URIs; frameCapture returns base64 SVG directly', async () => {
+  // 1. Converter in-page <svg> sanitization and base64 preservation + URL-encoded <img src="data:image/svg+xml,...">
+  const rawInlineSvgImg = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+    '<svg width="300" height="150" onclick="evil()"><script>alert(1)</script><rect width="300" height="150" fill="#1a73e8"/></svg>'
+  );
+  const convDoc = parseHTML(
+    '<div>' +
+    '  <svg class="chart" width="400" height="240" viewBox="0 0 400 240" onclick="xss()" aria-label="Vector Chart">' +
+    '    <script>alert(1)</script>' +
+    '    <rect x="0" y="0" width="400" height="240" fill="#fff" onload="bad()"/>' +
+    '    <circle cx="200" cy="120" r="60" fill="#1a73e8"/>' +
+    '  </svg>' +
+    '  <img src="' + rawInlineSvgImg + '" width="300" height="150" alt="Inline SVG Img">' +
+    '</div>'
+  );
+  const md = converter.htmlNodeToMarkdown(convDoc.body.firstElementChild, { imageMode: 'url' });
+  const matches = Array.from(md.matchAll(/data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)/g));
+  assert.equal(matches.length, 2, 'Both SVG elements should emit base64 SVG data URIs');
+  for (const m of matches) {
+    const decoded = Buffer.from(m[1], 'base64').toString('utf8');
+    assert.ok(decoded.includes('xmlns="http://www.w3.org/2000/svg"'));
+    assert.ok(!decoded.includes('<script'));
+    assert.ok(!decoded.includes('onclick='));
+    assert.ok(!decoded.includes('onload='));
+  }
+
+  // 2. frameCapture buildStandaloneSvg returns valid svgBase64DataUrl & injects background rect when needed
+  const svgDoc = parseHTML('<svg viewBox="0 0 500 300"><circle cx="250" cy="150" r="80" fill="#16a34a"/></svg>');
+  const svgEl = svgDoc.querySelector('svg');
+  assert.equal(frameCapture.hasSvgVisualContent(svgEl), true);
+  assert.equal(frameCapture.detectVisualStrategy(svgDoc, 1000, 800).strategy, 'svg');
+
+  const built = frameCapture.buildStandaloneSvg(svgEl, {
+    doc: svgDoc,
+    width: 500,
+    height: 300,
+    background: '#ffffff'
+  });
+  assert.ok(built.svgBase64DataUrl.startsWith('data:image/svg+xml;base64,'));
+  const decodedStandalone = Buffer.from(built.svgBase64DataUrl.slice('data:image/svg+xml;base64,'.length), 'base64').toString('utf8');
+  assert.ok(decodedStandalone.includes('data-gdr-bg="1"'));
+  assert.ok(decodedStandalone.includes('fill="#ffffff"'));
+  assert.ok(decodedStandalone.includes('<circle'));
+
+  // Empty SVG rejected by hasSvgVisualContent
+  const emptySvgDoc = parseHTML('<svg viewBox="0 0 500 300"><defs></defs></svg>');
+  assert.equal(frameCapture.hasSvgVisualContent(emptySvgDoc.querySelector('svg')), false);
+
+  // 3. captureFrameIfMatched preserves original SVG as data:image/svg+xml;base64,... without PNG rasterization
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+  try {
+    globalThis.window = {
+      top: {},
+      location: { href: 'https://chart001.scf.usercontent.goog/gemini-code-immersive/shim.html' },
+      innerWidth: 500,
+      innerHeight: 300
+    };
+    globalThis.document = svgDoc;
+
+    const captured = await frameCapture.captureFrameIfMatched([
+      {
+        id: 'image1',
+        src: 'https://chart001.scf.usercontent.goog/gemini-code-immersive/shim.html',
+        width: 500,
+        height: 300,
+        backgroundColor: '#ffffff'
+      }
+    ]);
+    assert.ok(captured);
+    assert.equal(captured.ok, true);
+    assert.equal(captured.strategy, 'svg');
+    assert.ok(captured.dataUrl.startsWith('data:image/svg+xml;base64,'), 'Iframe SVG must stay original SVG base64');
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDocument;
+  }
+});
+
+test('detectExportItems marks outer Research Plan inline turn with isResearchPlan: true and aligns report wordCount', () => {
+  const doc = parseHTML(`
+    <html><head><title>GameSir Analysis - Google Gemini</title></head><body>
+      <div id="chat-history">
+        <user-query><div class="query-text"><p>Analyze GameSir Connect with Apex Legends on PC.</p></div></user-query>
+        <model-response>
+          <message-content>
+            <p>I've put together a research plan. If you need to edit it, let me know.</p>
+            <deep-research-confirmation-widget>
+              <ol>
+                <li>Investigate firmware settings and deadzones</li>
+                <li>Review ALGS hardware rules and EA Javelin updates</li>
+              </ol>
+              <button>Start research</button>
+            </deep-research-confirmation-widget>
+          </message-content>
+        </model-response>
+      </div>
+      <deep-research-immersive-panel>
+        <toolbar><span class="title-text">GameSir Connect Apex PC Analysis</span></toolbar>
+        <div class="container">
+          <div class="structured-content-container">
+            <h2>Summary</h2>
+            <p>Firmware tuning shapes stick output before Windows reads XInput packets<source-footnote><button data-turn-source-index="0">1</button></source-footnote>.</p>
+          </div>
+          <deep-research-source-lists>
+            <browse-web-item><a href="https://example.com/gamepadla">Gamepadla Independent Latency Benchmark Report</a></browse-web-item>
+          </deep-research-source-lists>
+        </div>
+      </deep-research-immersive-panel>
+    </body></html>
+  `);
+
+  const res = extractor.extractReport(doc, { includeSources: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.candidates.length, 2);
+  assert.equal(res.candidates[0].kind, 'deep-research-panel');
+  assert.equal(res.candidates[0].isResearchPlan, false);
+  assert.equal(res.candidates[1].kind, 'inline-response');
+  assert.equal(res.candidates[1].isResearchPlan, true, 'Outer research plan turn must be flagged isResearchPlan so Target deduplicates it');
+
+  const reportItem = res.availableItems.find((it) => it.kind === 'report');
+  assert.ok(reportItem);
+  assert.equal(reportItem.wordCount, res.stats.words, 'Report chip wordCount should match extracted stats.words');
+});
+
+test('frameCapture buildForeignObjectSvg avoids freezing width/height/grid-template-rows on text elements while preserving empty box sizes & authored inline styles', () => {
+  const doc = parseHTML(
+    '<div class="grid">' +
+    '  <button class="pill">All Events (10)</button>' +
+    '  <span class="swatch"></span>' +
+    '  <div class="bar" style="width: 72%">61.44 steps</div>' +
+    '</div>'
+  );
+
+  const mockComputed = new Map();
+  mockComputed.set(doc.querySelector('.grid'), {
+    display: 'grid',
+    'grid-template-columns': '200px 200px',
+    'grid-template-rows': '40px',
+    width: '400px',
+    height: '40px'
+  });
+  mockComputed.set(doc.querySelector('.pill'), {
+    display: 'inline-flex',
+    color: 'rgb(255, 255, 255)',
+    width: '108px',
+    height: '30px',
+    position: 'static',
+    top: 'auto'
+  });
+  mockComputed.set(doc.querySelector('.swatch'), {
+    display: 'inline-block',
+    'background-color': 'rgb(22, 163, 74)',
+    width: '12px',
+    height: '12px'
+  });
+  mockComputed.set(doc.querySelector('.bar'), {
+    display: 'flex',
+    'background-color': 'rgb(37, 99, 235)',
+    width: '320px',
+    height: '24px'
+  });
+
+  doc.defaultView.getComputedStyle = (el) => {
+    const map = mockComputed.get(el) || {};
+    return {
+      display: map.display || '',
+      visibility: '',
+      backgroundColor: map['background-color'] || '',
+      getPropertyValue: (prop) => map[prop] || ''
+    };
+  };
+
+  const built = frameCapture.buildForeignObjectSvg(doc, {
+    width: 600,
+    height: 300,
+    background: '#111111'
+  });
+  assert.ok(built);
+
+  // Extract individual element tags from serialized SVG
+  const pillTag = built.svgString.match(/<button[^>]*class="pill"[^>]*>/)?.[0] || '';
+  const gridTag = built.svgString.match(/<div[^>]*class="grid"[^>]*>/)?.[0] || '';
+  const swatchTag = built.svgString.match(/<span[^>]*class="swatch"[^>]*>/)?.[0] || '';
+  const barTag = built.svgString.match(/<div[^>]*class="bar"[^>]*>/)?.[0] || '';
+
+  assert.ok(pillTag && !/(?:^|[;"])width:/i.test(pillTag) && !/(?:^|[;"])height:/i.test(pillTag), 'Text pill must not freeze computed width/height: ' + pillTag);
+  assert.ok(gridTag && !gridTag.includes('grid-template-rows:'), 'Grid must not freeze grid-template-rows: ' + gridTag);
+  assert.ok(gridTag.includes('grid-template-columns:200px 200px'), 'Grid columns should be preserved');
+  assert.ok(swatchTag.includes('width:12px') && swatchTag.includes('height:12px'), 'Empty visual swatch must keep computed width/height: ' + swatchTag);
+  assert.ok(barTag.includes('width: 72%') && !barTag.includes('width:320px'), 'Authored inline width on text bar must be preserved without frozen pixel override: ' + barTag);
+});
+
+test('live Gemini Research Plan widget with hide-from-message-actions extracts cleanly standalone and combined while normal exports still skip hide-from-message-actions', () => {
+  const html = `
+    <html><head><title>Google Gemini</title></head><body>
+      <div id="chat-history">
+        <user-query>
+          <div class="query-text"><p>Analyze GameSir Connect with Apex Legends on PC.</p></div>
+        </user-query>
+        <model-response>
+          <deep-research-confirmation-widget class="lm-enabled ng-star-inserted">
+            <div hide-from-message-actions="" class="container lm-enabled hide-from-message-actions ng-star-inserted">
+              <div aria-level="3" role="heading" data-test-id="title" class="gds-body-l"> GameSir Connect Apex PC Analysis </div>
+              <div data-test-id="research-steps" class="research-steps ng-star-inserted">
+                <div class="research-step ng-star-inserted">
+                  <div class="research-step-title gds-body-m">
+                    <gem-icon fonticonname="select_window_2" size="large" aria-label="The plan has 3 steps, 1st step">
+                      <mat-icon role="img" aria-hidden="true">select_window_2</mat-icon>
+                    </gem-icon>
+                    <div>Research Websites</div>
+                  </div>
+                  <div class="research-step-description-wrapper gds-body-s">
+                    <div class="research-step-description ng-star-inserted">
+                      <span>(1) Reconstruct the 2026 PC controller software controversy timeline:
+   (a) Document the December 2026 controversy sparked by Eric "Snip3down" Wrona.
+   (b) Trace the mid-2026 GameSir G7 Pro RC Filter controversy on PC.
+(2) Establish PC-only hardware, firmware, and software baselines for GameSir Connect:
+   (a) Verify official specifications and firmware update history.</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="research-step ng-star-inserted">
+                  <div class="research-step-title gds-body-m">
+                    <gem-icon fonticonname="analytics"><mat-icon aria-hidden="true">analytics</mat-icon></gem-icon>
+                    <div>Analyze Results</div>
+                  </div>
+                </div>
+                <div class="research-step ng-star-inserted">
+                  <div class="research-step-title gds-body-m">
+                    <gem-icon fonticonname="description"><mat-icon aria-hidden="true">description</mat-icon></gem-icon>
+                    <div>Create Report</div>
+                  </div>
+                  <div class="research-step-description"><span>Ready in a few mins</span></div>
+                </div>
+              </div>
+              <div class="footer"><span>Ready in a few mins</span><div class="confirmation-buttons"><button>Edit plan</button><button>Start research</button></div></div>
+            </div>
+          </deep-research-confirmation-widget>
+        </model-response>
+      </div>
+      <deep-research-immersive-panel>
+        <toolbar class="extended-response-toolbar">
+          <span class="title-text">GameSir Connect Apex PC Analysis</span>
+          <div class="action-buttons"><button aria-label="Share & export">Share &amp; export</button></div>
+        </toolbar>
+        <div class="container">
+          <div class="structured-content-container">
+            <h1>GameSir Connect Apex PC Analysis</h1>
+            <h2>Executive Summary</h2>
+            <p>Firmware tuning shapes stick output before Windows reads XInput packets.</p>
+          </div>
+        </div>
+      </deep-research-immersive-panel>
+    </body></html>
+  `;
+  const doc = parseHTML(html);
+
+  // 1. Standalone Research Plan export
+  const planOnly = extractor.extractReport(doc, {
+    includePrompt: false,
+    includeResearchPlan: true,
+    includeReport: false
+  });
+  assert.equal(planOnly.ok, true);
+  assert.deepEqual(planOnly.includedItems, ['research-plan']);
+  assert.equal(planOnly.filename, 'GameSir Connect Apex PC Analysis - Research Plan.md');
+  assert.ok(planOnly.markdown.startsWith('# GameSir Connect Apex PC Analysis\n\n### Research Websites\n\n'));
+  assert.ok(planOnly.markdown.includes('- (1) Reconstruct the 2026 PC controller software controversy timeline:'));
+  assert.ok(planOnly.markdown.includes('  - (a) Document the December 2026 controversy sparked by Eric "Snip3down" Wrona.'));
+  assert.ok(planOnly.markdown.includes('  - (b) Trace the mid-2026 GameSir G7 Pro RC Filter controversy on PC.'));
+  assert.ok(planOnly.markdown.includes('- (2) Establish PC-only hardware, firmware, and software baselines for GameSir Connect:'));
+  assert.ok(planOnly.markdown.includes('  - (a) Verify official specifications and firmware update history.'));
+  assert.ok(!planOnly.markdown.includes('Analyze Results'), 'Empty boilerplate step should be omitted');
+  assert.ok(!planOnly.markdown.includes('Create Report'), 'ETA-only boilerplate step should be omitted');
+  assert.ok(!planOnly.markdown.includes('Ready in a few mins'), 'Widget footer ETA text should be omitted');
+  assert.ok(!planOnly.markdown.includes('select_window_2'));
+  assert.ok(!planOnly.markdown.includes('Start research'));
+
+  // 2. Combined Prompt + Research Plan + Report export
+  const combined = extractor.extractReport(doc, {
+    includePrompt: true,
+    includeResearchPlan: true,
+    includeReport: true
+  });
+  assert.equal(combined.ok, true);
+  assert.deepEqual(combined.includedItems, ['prompt', 'research-plan', 'report']);
+  assert.ok(combined.markdown.startsWith('# GameSir Connect Apex PC Analysis\n\n## Prompt\n\nAnalyze GameSir Connect with Apex Legends on PC.'));
+  assert.ok(combined.markdown.includes('\n\n---\n\n## Research Plan\n\n### Research Websites\n\n- (1) Reconstruct'));
+  assert.ok(!combined.markdown.includes('Analyze Results'));
+  assert.ok(!combined.markdown.includes('Create Report'));
+  assert.ok(!combined.markdown.includes('Ready in a few mins'));
+  assert.ok(combined.markdown.includes('\n\n---\n\n## Report\n\n## Executive Summary'));
+  assert.equal((combined.markdown.match(/GameSir Connect Apex PC Analysis/g) || []).length, 1, 'Title should only appear once at top H1');
+
+  // 3. A second step WITH a real description is preserved
+  const multiStepDoc = parseHTML(`
+    <deep-research-confirmation-widget>
+      <div class="container hide-from-message-actions">
+        <div data-test-id="research-steps" class="research-steps">
+          <div class="research-step">
+            <div class="research-step-title"><div>Research Websites</div></div>
+            <div class="research-step-description"><span>(1) Gather primary benchmark data.</span></div>
+          </div>
+          <div class="research-step">
+            <div class="research-step-title"><div>Analyze Results</div></div>
+            <div class="research-step-description"><span>Cross-check latency percentiles and firmware changelogs.</span></div>
+          </div>
+        </div>
+      </div>
+    </deep-research-confirmation-widget>
+  `);
+  const multiStepRes = extractor.extractReport(multiStepDoc, {
+    includePrompt: false,
+    includeResearchPlan: true,
+    includeReport: false
+  });
+  assert.equal(multiStepRes.ok, true);
+  assert.ok(multiStepRes.markdown.includes('### Research Websites'));
+  assert.ok(multiStepRes.markdown.includes('### Analyze Results\n\nCross-check latency percentiles and firmware changelogs.'));
+
+  // 4. Default htmlNodeToMarkdown still skips .hide-from-message-actions blocks
+  const normalDoc = parseHTML('<div><p>Visible answer.</p><div class="hide-from-message-actions"><p>Hidden widget chrome</p></div></div>');
+  const normalMd = converter.htmlNodeToMarkdown(normalDoc.body.firstElementChild);
+  assert.equal(normalMd, 'Visible answer.\n');
+});
